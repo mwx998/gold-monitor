@@ -346,6 +346,15 @@ def main():
             "<td>%s</td>" % h["prices"].get(l, "-") for l in labels))
         for h in reversed(history[-48:]))
     head = "".join(f"<th>{l}</th>" for l in labels)
+    stale_note = ""
+    try:
+        import datetime as _dt
+        _dtm = _dt.datetime.strptime(data_time, "%Y-%m-%d %H:%M:%S")
+        _age = (time.mktime(bj) - time.mktime(_dtm.timetuple())) / 60
+        if _age > 90:
+            stale_note = ' ｜ <span style="color:#ff8787">⚠ 行情已 %.0f 分钟未更新</span>' % _age
+    except Exception:
+        pass
     alert_banner = ('<div style="background:#5c1a1a;border:1px solid #ff6b6b;padding:12px;border-radius:8px;margin-bottom:16px">'
                     + "<br>".join(a.replace("**", "") for a in alerts) + "</div>") if alerts else ""
     html = f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
@@ -361,7 +370,7 @@ tr:nth-child(even){{background:#1a1a1a}}.up{{color:#ff6b6b}}.down{{color:#51cf66
 .scroll{{overflow-x:auto}}
 </style></head><body>
 <h1><span class="gold">◆</span> 小黄鱼数据工坊 · 金价监控</h1>
-<div class="time">数据时间：{data_time} ｜ 每15分钟检测；跌破/收复765微信提醒，每日21:30晚报</div>
+<div class="time">数据时间：{data_time} ｜ 每10分钟检测；跌破/收复765微信提醒，每日21:30晚报{stale_note}</div>
 {alert_banner}
 <table><tr><th>品种</th><th>价格</th><th>变化</th></tr>{trs}</table>
 <h1 style="font-size:16px">近期走势（最近48次采集）</h1>
