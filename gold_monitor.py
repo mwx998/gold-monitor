@@ -165,7 +165,6 @@ def main():
         except Exception:
             state = {}
     prev = state.get("prices", {})
-    prev_data_time = state.get("data_time", "")
     data_time = d.get("时间", "") or ""
     if not mp_ok:
         # 降级模式：小黄鱼接口不可用，仅展示金投网定盘价
@@ -301,7 +300,6 @@ def main():
     json.dump(state, open(STATE, "w"), ensure_ascii=False)
 
     # ── 5. 微信推送 ──
-    price_changed = cur != prev
     if alerts:
         body_md = "\n\n".join(alerts) + "\n\n---\n\n### 小黄鱼金价监控\n\n数据时间 " + data_time + "\n\n" + "\n\n".join(md)
         if diff_txt:
@@ -371,8 +369,9 @@ def main():
             history = json.load(open(HISTORY))
         except Exception:
             history = []
-    _hist_key = data_time[:16] if not mp_ok else data_time
-    if not history or history[-1].get("time", "")[:16] != _hist_key[:16]:
+    # 只在数据完整有效时记录历史：降级(仅定盘价)、时间异常(空/截断)一律不写入，避免污染走势
+    _hist_ok = mp_ok and isinstance(data_time, str) and re.match(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$', data_time) and len(cur) >= 5
+    if _hist_ok and (not history or history[-1].get("time") != data_time):
         history.append({"time": data_time, "prices": cur, "alerts": bool(alerts)})
     history = history[-2000:]
     json.dump(history, open(HISTORY, "w"), ensure_ascii=False)
