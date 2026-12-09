@@ -45,7 +45,7 @@ def fetch_web_banks(retries=1):
                 headers={"User-Agent": "Mozilla/5.0", "Referer": "https://m.cngold.org/"})
             raw = urllib.request.urlopen(req, timeout=20).read().decode('utf8', 'replace')
             data = json.loads(re.search(r'quote_json\s*=\s*(\{.*\})', raw, re.S).group(1))
-            from datetime import datetime as _dt
+            from datetime import datetime as _dt, timedelta as _td
             out = {}
             for code, short in JIJINHAO_CODES.items():
                 if not short: continue
@@ -61,7 +61,8 @@ def fetch_web_banks(retries=1):
                 except (TypeError, ValueError): continue
                 if not (100 < v < 2000):  # 合理范围
                     continue
-                t = _dt.fromtimestamp(q["time"]/1000).strftime("%H:%M") if q.get("time") else ""
+                # 时间戳是 UTC，转北京时间（GitHub runner 为 UTC，显式 +8 小时）
+                t = (_dt(1970, 1, 1) + _td(milliseconds=q["time"]) + _td(hours=8)).strftime("%H:%M") if q.get("time") else ""
                 out[short] = (v, ("昨收 " if is_prev else "") + t)
             return out
         except Exception as e:
