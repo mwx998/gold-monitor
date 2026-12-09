@@ -137,12 +137,16 @@ def main():
         _st["ts"] = time.time()
         json.dump(_st, open(STATE, "w"), ensure_ascii=False)
         if not _already:
-            _st[_key] = _today
-            json.dump(_st, open(STATE, "w"), ensure_ascii=False)
             if e.code in (401, 403):
-                serverchan("🔴 金价监控令牌过期", "接口返回 %d，需要重新用 Fiddler 抓包换新令牌，否则监控已停摆。\n（今日仅提醒这一次，避免刷爆额度）" % e.code)
+                _ok = serverchan("🔴 金价监控令牌过期", "接口返回 %d，需要重新用 Fiddler 抓包换新令牌，否则监控已停摆。\n（今日仅提醒一次，避免刷爆额度）" % e.code)
             else:
-                serverchan("🔴 金价监控异常", "接口返回 HTTP %d，本次运行失败，自动重试。\n（今日仅提醒这一次）" % e.code)
+                _ok = serverchan("🔴 金价监控异常", "接口返回 HTTP %d，本次运行失败，自动重试。\n（今日仅提醒一次）" % e.code)
+            # 仅在推送成功后才标记已告警，避免额度用尽时当天彻底收不到
+            if _ok:
+                _st[_key] = _today
+                json.dump(_st, open(STATE, "w"), ensure_ascii=False)
+            else:
+                print("告警推送失败（额度可能已用尽），下一轮重试")
         else:
             print("令牌/接口异常（今日已告警过，跳过重复推送）: HTTP", e.code)
         sys.exit(1)
