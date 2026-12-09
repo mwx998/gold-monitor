@@ -149,12 +149,14 @@ def main():
                 print("告警推送失败（额度可能已用尽），下一轮重试")
         else:
             print("令牌/接口异常（今日已告警过，跳过重复推送）: HTTP", e.code)
-        sys.exit(1)
+        # 降级：小黄鱼接口不可用时，继续用金投网定盘价监控，不让全部停摆
+        raw = None
     except Exception as e:
-        serverchan("🔴 金价监控异常", "脚本出错：%s\n本次运行失败，下小时自动重试；连续失败请检查。" % e)
-        sys.exit(1)
+        print("小黄鱼接口异常，降级为仅金投网数据：", e)
+        raw = None
 
-    d = raw.get("data") or {}
+    d = (raw or {}).get("data") or {}
+    mp_ok = bool(d.get("价格"))
     state = {}
     if os.path.exists(STATE):
         try:
@@ -164,12 +166,15 @@ def main():
     prev = state.get("prices", {})
     prev_data_time = state.get("data_time", "")
     data_time = d.get("时间", "") or ""
+    if not mp_ok:
+        # 降级模式：小黄鱼接口不可用，仅展示金投网定盘价
+        data_time = time.strftime("%Y-%m-%d %H:%M:%S", now_bj()) + "（降级·仅定盘价）"
     prices = d.get("价格") or {}
     diff_txt = ", ".join(f"{k.replace('_SGE','')} +{v:.2f}" for k, v in (d.get("价差") or {}).items())
 
     # ── 2. 解析品种价格（类型防御） ──
     cur, rows, md = {}, [], []
-    for code, cname, spec in SHOW:
+    for code, cname, spec in (SHOW if mp_ok else []):
         node = prices.get(code) or {}
         if spec:
             v = (node.get(spec) or {}).get("单价")
@@ -236,13 +241,15 @@ def main():
     realtime_banks = {f"{cn} {sp}" for _, cn, sp in SHOW if cn.startswith(BANK_PREFIX)}
     any_below = any(v < THRESHOLD for l, v in cur.items() if l in realtime_banks)
     was_below = state.get("below", False)
-    if any_below and not was_below:
-        for label, v in cur.items():
-            if label in realtime_banks and v < THRESHOLD:
-                alerts.append(f"⚠️ {label} 现价 **{v:.2f}** 元/克，已跌破 {THRESHOLD:.0f} 元/克！")
-    elif was_below and not any_below:
-        alerts.append(f"✅ 银行小金条价格已收复 {THRESHOLD:.0f} 元/克。")
-    state["below"] = any_below
+    # 降级模式（小黄鱼不可用）下没有实时4家数据，状态机不可信，跳过以免误报"收复"
+    if mp_ok:
+        if any_below and not was_below:
+            for label, v in cur.items():
+                if label in realtime_banks and v < THRESHOLD:
+                    alerts.append(f"⚠️ {label} 现价 **{v:.2f}** 元/克，已跌破 {THRESHOLD:.0f} 元/克！")
+        elif was_below and not any_below:
+            alerts.append(f"✅ 银行小金条价格已收复 {THRESHOLD:.0f} 元/克。")
+        state["below"] = any_below
 
     # 补充银行（每日定盘价）跌破检测：定盘价<765 → 每银行每天提醒一次
     try:
@@ -264,30 +271,31 @@ def main():
         print("补充银行跌破检测异常:", e)
 
     # 日内最低兜底：瞬时跌破（采样间隙漏掉）也能发现，每银行每天最多提醒一次
-    try:
-        daily = call_api("/api/miniprogram/statistics/daily").get("data", {}).get("today", {}).get("summary", {})
-        today = daily.get("ICBC", {}).get("5g", {}).get("high_time", "")[:10] or time.strftime("%Y-%m-%d", now_bj())
-        low_alerted = state.get("low_alerted", {})
-        if low_alerted.get("date") != today:
-            low_alerted = {"date": today, "banks": []}
-        for code, cname, spec in SHOW:
-            if not cname.startswith(BANK_PREFIX):
-                continue
-            info = (daily.get(code) or {}).get(spec) or {}
-            low = info.get("low")
-            if low is None:
-                continue
-            try: low = float(low)
-            except (TypeError, ValueError): continue
-            if not (100 < low < 2000):
-                continue
-            if low < THRESHOLD and code not in low_alerted["banks"]:
-                low_time = (info.get("low_time") or "")[11:16]
-                alerts.append(f"⚠️ {cname} {spec} 日内最低 **{low:.2f}** 元/克（{low_time}），已触及 {THRESHOLD:.0f} 下方！")
-                low_alerted["banks"].append(code)
-        state["low_alerted"] = low_alerted
-    except Exception as e:
-        print("日内统计获取失败（不影响主流程）:", e)
+    if mp_ok:
+        try:
+            daily = call_api("/api/miniprogram/statistics/daily").get("data", {}).get("today", {}).get("summary", {})
+            today = daily.get("ICBC", {}).get("5g", {}).get("high_time", "")[:10] or time.strftime("%Y-%m-%d", now_bj())
+            low_alerted = state.get("low_alerted", {})
+            if low_alerted.get("date") != today:
+                low_alerted = {"date": today, "banks": []}
+            for code, cname, spec in SHOW:
+                if not cname.startswith(BANK_PREFIX):
+                    continue
+                info = (daily.get(code) or {}).get(spec) or {}
+                low = info.get("low")
+                if low is None:
+                    continue
+                try: low = float(low)
+                except (TypeError, ValueError): continue
+                if not (100 < low < 2000):
+                    continue
+                if low < THRESHOLD and code not in low_alerted["banks"]:
+                    low_time = (info.get("low_time") or "")[11:16]
+                    alerts.append(f"⚠️ {cname} {spec} 日内最低 **{low:.2f}** 元/克（{low_time}），已触及 {THRESHOLD:.0f} 下方！")
+                    low_alerted["banks"].append(code)
+            state["low_alerted"] = low_alerted
+        except Exception as e:
+            print("日内统计获取失败（不影响主流程）:", e)
 
     json.dump(state, open(STATE, "w"), ensure_ascii=False)
 
@@ -309,22 +317,26 @@ def main():
         # 每日21:30档：当日各银行最高价/最低价（带时间）
         lines_e = ["### 每日金价回顾（当日高低）", ""]
         try:
-            daily = call_api("/api/miniprogram/statistics/daily").get("data", {})
-            summ = (daily.get("today") or {}).get("summary") or {}
-            for code, cname, spec in SHOW:
-                if not cname.startswith(BANK_PREFIX):
-                    continue
-                info = (summ.get(code) or {}).get(spec) or {}
-                hi, lo = info.get("high"), info.get("low")
-                if hi is None or lo is None:
-                    continue
-                try:
-                    hi, lo = float(hi), float(lo)
-                except (TypeError, ValueError):
-                    continue
-                ht = (info.get("high_time") or "")[11:16]
-                lt = (info.get("low_time") or "")[11:16]
-                lines_e.append(f"**{cname} {spec}**：最高 {hi:.2f}（{ht}）／ 最低 {lo:.2f}（{lt}）")
+            if mp_ok:
+                daily = call_api("/api/miniprogram/statistics/daily").get("data", {})
+                summ = (daily.get("today") or {}).get("summary") or {}
+                for code, cname, spec in SHOW:
+                    if not cname.startswith(BANK_PREFIX):
+                        continue
+                    info = (summ.get(code) or {}).get(spec) or {}
+                    hi, lo = info.get("high"), info.get("low")
+                    if hi is None or lo is None:
+                        continue
+                    try:
+                        hi, lo = float(hi), float(lo)
+                    except (TypeError, ValueError):
+                        continue
+                    ht = (info.get("high_time") or "")[11:16]
+                    lt = (info.get("low_time") or "")[11:16]
+                    lines_e.append(f"**{cname} {spec}**：最高 {hi:.2f}（{ht}）／ 最低 {lo:.2f}（{lt}）")
+            else:
+                lines_e.append("⚠️ 小黄鱼接口令牌已过期，今日4家实时银行高低价暂缺（其余银行牌价正常）")
+                lines_e.append("")
             # 补充银行（每日定盘价，无日内高低，报当日牌价+更新时间）；web 复用主流程抓取结果
             try:
                 if web:
@@ -358,7 +370,8 @@ def main():
             history = json.load(open(HISTORY))
         except Exception:
             history = []
-    if not history or history[-1].get("time") != data_time:
+    _hist_key = data_time[:16] if not mp_ok else data_time
+    if not history or history[-1].get("time", "")[:16] != _hist_key[:16]:
         history.append({"time": data_time, "prices": cur, "alerts": bool(alerts)})
     history = history[-2000:]
     json.dump(history, open(HISTORY, "w"), ensure_ascii=False)
@@ -394,7 +407,7 @@ tr:nth-child(even){{background:#1a1a1a}}.up{{color:#ff6b6b}}.down{{color:#51cf66
 .scroll{{overflow-x:auto}}
 </style></head><body>
 <h1><span class="gold">◆</span> 小黄鱼数据工坊 · 金价监控</h1>
-<div class="time">数据时间：{data_time} ｜ 每15分钟检测；跌破/收复765微信提醒，每日21:30晚报</div>
+<div class="time">数据时间：{data_time} ｜ 每10分钟检测；跌破/收复765微信提醒，每日21:30晚报</div>
 {alert_banner}
 <table><tr><th>品种</th><th>价格</th><th>变化</th></tr>{trs}</table>
 <h1 style="font-size:16px">近期走势（最近48次采集）</h1>
