@@ -60,6 +60,7 @@ jobs:
 
       - name: Monitor loop
         run: |
+          set +e   # 关键：脚本 sys.exit(1) 时不要中断循环
           git config user.name "gold-bot"
           git config user.email "bot@users.noreply.github.com"
           git config http.postBuffer 52428800
