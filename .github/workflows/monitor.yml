@@ -2,13 +2,15 @@ name: gold-monitor
 
 # 说明：
 # GitHub 的 schedule 对公共仓库节流严重（实测每天只跑 1~4 次，且时间随机），
-# 导致 21:30 晚报经常整档错过。因此改为“长驻循环 + 自链接力”：
-#   1) 一个 job 连续跑约 5.5 小时，每 10 分钟采一次价；
-#   2) job 结束时通过 workflow_dispatch 触发下一个 job，形成 24 小时接力；
-#   3) 保留每 4 小时的 cron 作为兜底（接力断了也能自动重启）。
+# 且长驻 job 的 runner 虚拟机会被回收（实测 3h55m 处被杀、日志丢失），
+# 因此采用“短 job 循环 + 无条件自链接力 + 每小时兜底”的高可用方案：
+#   1) 每个 job 只跑 6 轮（约 1 小时），每 10 分钟采一次价；job 越短越安全；
+#   2) job 结束（无论成功失败）都用 workflow_dispatch 触发下一个 job，24 小时无缝接力；
+#   3) 每小时 cron 兜底，接力断了最多 1 小时内自动重启；
+#   4) 启动时若发现上次数据已断更 >20 分钟，发一条微信告知“已自动恢复”。
 on:
   schedule:
-    - cron: '15 */4 * * *'
+    - cron: '7 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -21,7 +23,10 @@ concurrency:
 jobs:
   loop:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 90
+    env:
+      GOLD_TOKEN: ${{ secrets.GOLD_TOKEN }}
+      SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,16 +36,35 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Detect gap and notify
+        run: |
+          python - <<'PY'
+          import json, time, os, urllib.parse, urllib.request
+          try:
+              st = json.load(open("gold_state.json", encoding="utf-8"))
+              age = (time.time() - float(st.get("ts", 0))) / 60
+          except Exception as e:
+              age = -1
+              print("read state failed", e)
+          print("last data age (min):", round(age, 1))
+          key = os.environ.get("SERVERCHAN_KEY", "")
+          if key and age > 20:
+              msg = f"监控已中断约 {int(age)} 分钟，现已自动恢复。"
+              data = urllib.parse.urlencode({"title": "⚠ 金价监控曾中断", "desp": msg}).encode()
+              try:
+                  urllib.request.urlopen(f"https://sctapi.ftqq.com/{key}.send", data=data, timeout=15)
+                  print("gap alert sent")
+              except Exception as e:
+                  print("gap alert failed", e)
+          PY
+
       - name: Monitor loop
-        env:
-          GOLD_TOKEN: ${{ secrets.GOLD_TOKEN }}
-          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
         run: |
           git config user.name "gold-bot"
           git config user.email "bot@users.noreply.github.com"
-          for i in $(seq 1 33); do
-            echo "================ round $i / 33 | $(TZ=Asia/Shanghai date '+%F %T') ================"
-            timeout 180 python gold_monitor.py || echo "::warning::this round failed, continue"
+          for i in $(seq 1 6); do
+            echo "================ round $i / 6 | $(TZ=Asia/Shanghai date '+%F %T') ================"
+            timeout 240 python gold_monitor.py || echo "::warning::this round failed, continue"
             if ! git diff --quiet -- gold_state.json history.json index.html 2>/dev/null; then
               git add gold_state.json history.json index.html
               git commit -m "update $(date -u +%FT%TZ)" >/dev/null || true
@@ -50,14 +74,16 @@ jobs:
                 git push -q origin HEAD:main || echo "::warning::push still failed"
               fi
             fi
-            if [ "$i" -lt 33 ]; then sleep 600; fi
+            if [ "$i" -lt 6 ]; then sleep 600; fi
           done
 
       - name: Chain next run
-        if: success()
+        if: always()
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
+          # 防止异常快速失败导致无限紧链接力：最少间隔 4 分钟
+          sleep 240
           echo "trigger next loop run"
           for t in 1 2 3; do
             code=$(curl -s -o /tmp/dispatch.out -w '%{http_code}' -X POST \
