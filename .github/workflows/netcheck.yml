@@ -1,0 +1,25 @@
+name: netcheck
+on:
+  workflow_dispatch:
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: timing
+        run: |
+          echo "== jijinhao =="
+          curl -s -m 15 -o /dev/null -w "http=%{http_code} dns=%{time_namelookup} conn=%{time_connect} total=%{time_total}\n" "https://api.jijinhao.com/quoteCenter/realTime.htm?codes=JO_78649" || echo "jijinhao FAIL"
+          echo "== 68gold =="
+          curl -s -m 15 -o /dev/null -w "http=%{http_code} dns=%{time_namelookup} conn=%{time_connect} total=%{time_total}\n" "https://mp.68gold.cn/api/miniprogram/auth/me" || echo "68gold FAIL"
+          echo "== sctapi =="
+          curl -s -m 15 -o /dev/null -w "http=%{http_code} total=%{time_total}\n" "https://sctapi.ftqq.com/x.send" || echo "sctapi FAIL"
+          echo "== python urllib =="
+          python3 -c "
+import time,urllib.request
+for u in ['https://api.jijinhao.com/quoteCenter/realTime.htm?codes=JO_78649','https://mp.68gold.cn/api/miniprogram/auth/me']:
+    t=time.time()
+    try:
+        r=urllib.request.urlopen(u,timeout=15); print(u[:40], r.status, round(time.time()-t,2))
+    except Exception as e: print(u[:40],'ERR',type(e).__name__,e,round(time.time()-t,2))
+"
