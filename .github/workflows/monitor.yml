@@ -65,9 +65,12 @@ jobs:
           git config http.postBuffer 52428800
           for i in $(seq 1 6); do
             echo "================ round $i / 6 | $(TZ=Asia/Shanghai date '+%F %T') ================"
-            timeout 240 python gold_monitor.py || echo "::warning::this round failed, continue"
-            if ! git diff --quiet -- gold_state.json history.json index.html 2>/dev/null; then
-              git add gold_state.json history.json index.html
+            echo "--- round $i start $(date -u +%FT%TZ) ---" >> round.log
+            timeout 420 python -u gold_monitor.py >> round.log 2>&1 || echo "::warning::this round failed, continue"
+            echo "--- round $i done rc=$? $(date -u +%FT%TZ) ---" >> round.log
+            tail -c 4000 round.log > round.tail; mv round.tail round.log
+            if ! git diff --quiet -- gold_state.json history.json index.html round.log 2>/dev/null; then
+              git add gold_state.json history.json index.html round.log
               git commit -m "update $(date -u +%FT%TZ)" >/dev/null || true
               if ! timeout 90 git push -q origin HEAD:main; then
                 echo "::warning::push failed, try rebase once"
