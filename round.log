@@ -1,0 +1,4 @@
+--- round 1 start 2026-12-09T14:33:15Z ---
+微信推送失败(尝试1): HTTP Error 400: Bad Request
+微信推送失败(尝试2): HTTP Error 400: Bad Request
+--- round 1 done rc=1 2026-12-09T14:33:31Z ---
