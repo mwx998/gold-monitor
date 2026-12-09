@@ -123,10 +123,28 @@ def main():
     try:
         raw = call_api("/api/miniprogram/latest")
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            serverchan("🔴 金价监控令牌过期", "接口返回 %d，需要重新用 Fiddler 抓包换新令牌，否则监控已停摆。" % e.code)
+        # 令牌过期/接口异常：同一天只告警一次，避免每10分钟刷爆 Server酱 免费额度
+        try:
+            _st = json.load(open(STATE)) if os.path.exists(STATE) else {}
+        except Exception:
+            _st = {}
+        _today = time.strftime("%Y-%m-%d", now_bj())
+        _key = "token_alert_date" if e.code in (401, 403) else "error_alert_date"
+        _already = _st.get(_key) == _today
+        # 记录异常状态，供网页展示
+        _st["last_error"] = {"code": e.code, "time": time.strftime("%Y-%m-%d %H:%M:%S", now_bj()),
+                             "msg": "令牌已过期，请重新抓包换新令牌" if e.code in (401, 403) else "接口异常 HTTP %d" % e.code}
+        _st["ts"] = time.time()
+        json.dump(_st, open(STATE, "w"), ensure_ascii=False)
+        if not _already:
+            _st[_key] = _today
+            json.dump(_st, open(STATE, "w"), ensure_ascii=False)
+            if e.code in (401, 403):
+                serverchan("🔴 金价监控令牌过期", "接口返回 %d，需要重新用 Fiddler 抓包换新令牌，否则监控已停摆。\n（今日仅提醒这一次，避免刷爆额度）" % e.code)
+            else:
+                serverchan("🔴 金价监控异常", "接口返回 HTTP %d，本次运行失败，自动重试。\n（今日仅提醒这一次）" % e.code)
         else:
-            serverchan("🔴 金价监控异常", "接口返回 HTTP %d，本次运行失败，下小时自动重试。" % e.code)
+            print("令牌/接口异常（今日已告警过，跳过重复推送）: HTTP", e.code)
         sys.exit(1)
     except Exception as e:
         serverchan("🔴 金价监控异常", "脚本出错：%s\n本次运行失败，下小时自动重试；连续失败请检查。" % e)
@@ -346,17 +364,19 @@ def main():
             "<td>%s</td>" % h["prices"].get(l, "-") for l in labels))
         for h in reversed(history[-48:]))
     head = "".join(f"<th>{l}</th>" for l in labels)
-    stale_note = ""
-    try:
-        import datetime as _dt
-        _dtm = _dt.datetime.strptime(data_time, "%Y-%m-%d %H:%M:%S")
-        _age = (time.mktime(bj) - time.mktime(_dtm.timetuple())) / 60
-        if _age > 90:
-            stale_note = ' ｜ <span style="color:#ff8787">⚠ 行情已 %.0f 分钟未更新</span>' % _age
-    except Exception:
-        pass
     alert_banner = ('<div style="background:#5c1a1a;border:1px solid #ff6b6b;padding:12px;border-radius:8px;margin-bottom:16px">'
                     + "<br>".join(a.replace("**", "") for a in alerts) + "</div>") if alerts else ""
+    # 令牌过期/接口异常时，页面顶部常驻红色告警条（数据为最后一次成功采集）
+    try:
+        _le = state.get("last_error") or {}
+        if _le and _le.get("code"):
+            alert_banner = ('<div style="background:#5c1a1a;border:2px solid #ff6b6b;padding:14px;border-radius:8px;margin-bottom:16px">'
+                            '<b>🔴 监控已中断</b><br>'
+                            + _le.get("msg", "") +
+                            '<br><span style="color:#ffb3b3;font-size:13px">首次发生：' + _le.get("time", "") +
+                            ' ｜ 下方为最后一次成功采集的数据</span></div>') + alert_banner
+    except Exception:
+        pass
     html = f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="refresh" content="600">
@@ -370,7 +390,7 @@ tr:nth-child(even){{background:#1a1a1a}}.up{{color:#ff6b6b}}.down{{color:#51cf66
 .scroll{{overflow-x:auto}}
 </style></head><body>
 <h1><span class="gold">◆</span> 小黄鱼数据工坊 · 金价监控</h1>
-<div class="time">数据时间：{data_time} ｜ 每10分钟检测；跌破/收复765微信提醒，每日21:30晚报{stale_note}</div>
+<div class="time">数据时间：{data_time} ｜ 每15分钟检测；跌破/收复765微信提醒，每日21:30晚报</div>
 {alert_banner}
 <table><tr><th>品种</th><th>价格</th><th>变化</th></tr>{trs}</table>
 <h1 style="font-size:16px">近期走势（最近48次采集）</h1>
