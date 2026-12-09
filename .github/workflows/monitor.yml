@@ -62,16 +62,17 @@ jobs:
         run: |
           git config user.name "gold-bot"
           git config user.email "bot@users.noreply.github.com"
+          git config http.postBuffer 52428800
           for i in $(seq 1 6); do
             echo "================ round $i / 6 | $(TZ=Asia/Shanghai date '+%F %T') ================"
             timeout 240 python gold_monitor.py || echo "::warning::this round failed, continue"
             if ! git diff --quiet -- gold_state.json history.json index.html 2>/dev/null; then
               git add gold_state.json history.json index.html
               git commit -m "update $(date -u +%FT%TZ)" >/dev/null || true
-              if ! git push -q origin HEAD:main; then
+              if ! timeout 90 git push -q origin HEAD:main; then
                 echo "::warning::push failed, try rebase once"
-                git pull --rebase -q origin main || true
-                git push -q origin HEAD:main || echo "::warning::push still failed"
+                timeout 90 git pull --rebase -q origin main || true
+                timeout 90 git push -q origin HEAD:main || echo "::warning::push still failed, skip this round"
               fi
             fi
             if [ "$i" -lt 6 ]; then sleep 600; fi
