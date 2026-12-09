@@ -66,17 +66,16 @@ jobs:
           for i in $(seq 1 6); do
             echo "================ round $i / 6 | $(TZ=Asia/Shanghai date '+%F %T') ================"
             echo "--- round $i start $(date -u +%FT%TZ) ---" >> round.log
-            timeout 420 python -u gold_monitor.py >> round.log 2>&1 || echo "::warning::this round failed, continue"
-            echo "--- round $i done rc=$? $(date -u +%FT%TZ) ---" >> round.log
+            timeout 420 python -u gold_monitor.py >> round.log 2>&1
+            rc=$?
+            echo "--- round $i done rc=$rc $(date -u +%FT%TZ) ---" >> round.log
             tail -c 4000 round.log > round.tail; mv round.tail round.log
-            if ! git diff --quiet -- gold_state.json history.json index.html round.log 2>/dev/null; then
-              git add gold_state.json history.json index.html round.log
-              git commit -m "update $(date -u +%FT%TZ)" >/dev/null || true
-              if ! timeout 90 git push -q origin HEAD:main; then
-                echo "::warning::push failed, try rebase once"
-                timeout 90 git pull --rebase -q origin main || true
-                timeout 90 git push -q origin HEAD:main || echo "::warning::push still failed, skip this round"
-              fi
+            git add -A gold_state.json history.json index.html round.log 2>/dev/null || true
+            git commit --allow-empty -m "update $(date -u +%FT%TZ) rc=$rc" >/dev/null || true
+            if ! timeout 90 git push -q origin HEAD:main; then
+              echo "::warning::push failed, try rebase once"
+              timeout 90 git pull --rebase -q origin main || true
+              timeout 90 git push -q origin HEAD:main || echo "::warning::push still failed, skip this round"
             fi
             if [ "$i" -lt 6 ]; then sleep 600; fi
           done
