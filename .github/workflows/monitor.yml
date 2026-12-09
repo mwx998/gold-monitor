@@ -4,7 +4,7 @@ name: gold-monitor
 # GitHub 的 schedule 对公共仓库节流严重（实测每天只跑 1~4 次，且时间随机），
 # 且长驻 job 的 runner 虚拟机会被回收（实测 3h55m 处被杀、日志丢失），
 # 因此采用“短 job 循环 + 无条件自链接力 + 每小时兜底”的高可用方案：
-#   1) 每个 job 只跑 6 轮（约 1 小时），每 10 分钟采一次价；job 越短越安全；
+#   1) 每个 job 只跑 6 轮（约 55 分钟），每 10 分钟采一次价；job 越短越安全；
 #   2) job 结束（无论成功失败）都用 workflow_dispatch 触发下一个 job，24 小时无缝接力；
 #   3) 每小时 cron 兜底，接力断了最多 1 小时内自动重启；
 #   4) 启动时若发现上次数据已断更 >20 分钟，发一条微信告知“已自动恢复”。
@@ -67,7 +67,7 @@ jobs:
           for i in $(seq 1 6); do
             echo "================ round $i / 6 | $(TZ=Asia/Shanghai date '+%F %T') ================"
             echo "--- round $i start $(date -u +%FT%TZ) ---" >> round.log
-            timeout 420 python -u gold_monitor.py >> round.log 2>&1
+            timeout 150 python -u gold_monitor.py >> round.log 2>&1   # 脚本正常约6s，150s极充裕；6轮最坏 6*150+5*600=65min < 90min 上限
             rc=$?
             echo "--- round $i done rc=$rc $(date -u +%FT%TZ) ---" >> round.log
             tail -c 4000 round.log > round.tail; mv round.tail round.log
