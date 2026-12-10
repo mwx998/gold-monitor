@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 90
     env:
       GOLD_TOKEN: ${{ secrets.GOLD_TOKEN }}
+      PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
       SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
     steps:
       - uses: actions/checkout@v4
@@ -47,15 +48,32 @@ jobs:
               age = -1
               print("read state failed", e)
           print("last data age (min):", round(age, 1))
+          pp = os.environ.get("PUSHPLUS_TOKEN", "")
           key = os.environ.get("SERVERCHAN_KEY", "")
-          if key and age > 20:
-              msg = f"监控已中断约 {int(age)} 分钟，现已自动恢复。"
-              data = urllib.parse.urlencode({"title": "⚠ 金价监控曾中断", "desp": msg}).encode()
-              try:
-                  urllib.request.urlopen(f"https://sctapi.ftqq.com/{key}.send", data=data, timeout=15)
-                  print("gap alert sent")
-              except Exception as e:
-                  print("gap alert failed", e)
+          def send(title, msg):
+              if pp:
+                  try:
+                      d = urllib.parse.urlencode({"token": pp, "title": title,
+                                                  "content": msg, "template": "markdown"}).encode()
+                      r = json.loads(urllib.request.urlopen(
+                          urllib.request.Request("https://www.pushplus.plus/send", data=d), timeout=15).read())
+                      if r.get("code") == 200:
+                          print("gap alert sent via pushplus")
+                          return True
+                      print("pushplus gap failed:", r.get("msg"))
+                  except Exception as e:
+                      print("pushplus gap error:", e)
+              if key:
+                  try:
+                      d = urllib.parse.urlencode({"title": title, "desp": msg}).encode()
+                      urllib.request.urlopen(f"https://sctapi.ftqq.com/{key}.send", data=d, timeout=15)
+                      print("gap alert sent via serverchan")
+                      return True
+                  except Exception as e:
+                      print("gap alert failed:", e)
+              return False
+          if age > 20:
+              send("⚠ 金价监控曾中断", f"监控已中断约 {int(age)} 分钟，现已自动恢复。")
           PY
 
       - name: Monitor loop
