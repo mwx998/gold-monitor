@@ -286,6 +286,7 @@ def main():
     if not cur:
         # 接口200但无价格数据（数据源异常）：保持原状态，不推送，防误报收复
         print("⚠️ 接口未返回任何价格数据（数据源异常），本次跳过")
+        state.pop("last_error", None)  # 接口已连通(非401)，清掉中断标记
         state["ts"] = time.time()
         json.dump(state, open(STATE, "w"), ensure_ascii=False)
         return
@@ -294,6 +295,8 @@ def main():
     # 降级模式(仅牌价)时不覆盖 prices，保留上次完整行情，避免恢复后涨跌箭头全部丢失
     if mp_ok:
         state.update({"ts": time.time(), "prices": cur, "data_time": data_time})
+        # 接口恢复正常：清除中断标记，否则页面会长期挂着"监控已中断"红色告警条
+        state.pop("last_error", None)
     else:
         state.update({"ts": time.time(), "data_time": data_time})
     json.dump(state, open(STATE, "w"), ensure_ascii=False)
