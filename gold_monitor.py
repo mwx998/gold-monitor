@@ -73,6 +73,32 @@ def fetch_web_banks(retries=1):
     print("补充行情抓取失败（不影响主监控）:", last)
     return {}
 
+def load_history():
+    """读取历史：兼容旧的单行 JSON 数组格式与新 JSONL（每行一条）格式"""
+    if not os.path.exists(HISTORY):
+        return []
+    try:
+        txt = open(HISTORY, encoding="utf-8").read().strip()
+    except Exception:
+        return []
+    if not txt:
+        return []
+    if txt.startswith("["):
+        try:
+            return json.loads(txt)
+        except Exception:
+            return []
+    out = []
+    for line in txt.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            pass
+    return out
+
 def now_bj():
     """北京时间 struct_time（GitHub runner 是 UTC）"""
     return time.gmtime(time.time() + 8 * 3600)
@@ -439,18 +465,16 @@ def main():
     trs = "\n".join(
         f'<tr class="{cls}"><td>{label}</td><td>{v:.2f}</td><td>{delta}</td></tr>'
         for label, v, delta, cls in rows)
-    history = []
-    if os.path.exists(HISTORY):
-        try:
-            history = json.load(open(HISTORY))
-        except Exception:
-            history = []
+    history = load_history()
     # 只在数据完整有效时记录历史：降级(仅定盘价)、时间异常(空/截断)一律不写入，避免污染走势
     _hist_ok = mp_ok and isinstance(data_time, str) and re.match(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$', data_time) and len(cur) >= 5
     if _hist_ok and (not history or history[-1].get("time") != data_time):
         history.append({"time": data_time, "prices": cur, "alerts": bool(alerts)})
     history = history[-2000:]
-    json.dump(history, open(HISTORY, "w"), ensure_ascii=False)
+    # JSONL 格式：每行一条记录。相比单行大 JSON，git 可只存储新增行(delta)，
+    # 避免每 10 分钟提交一次时把 700KB 整文件重新压入历史导致仓库快速膨胀。
+    with open(HISTORY, "w") as _hf:
+        _hf.write("\n".join(json.dumps(x, ensure_ascii=False) for x in history))
     labels = [r[0] for r in rows]
     hist_rows = "\n".join(
         "<tr><td>%s</td>%s</tr>" % (h["time"], "".join(
