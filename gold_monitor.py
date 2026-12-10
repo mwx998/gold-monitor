@@ -15,6 +15,7 @@ SCT_KEY = os.environ.get("SERVERCHAN_KEY", "")
 PP_TOKEN = os.environ.get("PUSHPLUS_TOKEN", "")   # PushPlus（主通道，200条/天）
 THRESHOLD = 765.0          # 银行小金条跌破该价提醒
 EVENING_REPORT = (21, 30)   # 每日21:30档播报当日高低价（北京时间，落在21:30后的首次运行执行）
+HOURLY_RANGE = (8, 20)      # PushPlus 每小时行情播报时间窗（含8点~20点整点，仅工作日）
 BASE = "https://mp.68gold.cn"
 STATE = "gold_state.json"
 HTML = "index.html"
@@ -148,12 +149,12 @@ def pushplus(title, text, retries=1):
     return False
 
 def notify(title, text):
-    """统一推送入口：PushPlus 优先，失败自动切 Server酱兜底；两者都失败返回 False"""
-    if pushplus(title, text):
+    """事件提醒入口：Server酱 优先（沿用原逻辑），失败自动切 PushPlus 兜底"""
+    if SCT_KEY and serverchan(title, text):
         return True
-    if SCT_KEY:
-        print("→ 降级到 Server酱 备用通道")
-        return serverchan(title, text)
+    if PP_TOKEN:
+        print("→ Server酱 不可用，降级到 PushPlus 兜底")
+        return pushplus(title, text)
     print("所有推送通道均不可用")
     return False
 
@@ -349,6 +350,35 @@ def main():
         else:
             title = f"⚠️ 金价跌破{THRESHOLD:.0f}提醒"
         notify(title, body_md)
+    # ── 每小时行情播报（PushPlus 专属，工作日 8:00-20:00） ──
+    hourly_sent = False
+    if PP_TOKEN and not is_weekend and HOURLY_RANGE[0] <= bj.tm_hour <= HOURLY_RANGE[1]:
+        hh_key = f"{today} {bj.tm_hour:02d}"
+        if state.get("hourly_key") != hh_key:
+            lines_h = [f"### 金价行情 {bj.tm_hour:02d}:00", ""]
+            prev_h = prev   # 与上一轮（约10分钟前）对比
+            for label in [f"{cn} {sp}" for _, cn, sp in SHOW if cn.startswith(BANK_PREFIX)]:
+                v = cur.get(label)
+                if v is None:
+                    continue
+                arrow = ""
+                pv = prev_h.get(label)
+                if isinstance(pv, (int, float)) and pv > 0:
+                    dlt = v - pv
+                    if abs(dlt) >= 0.01:
+                        arrow = "（↑%.2f）" % dlt if dlt > 0 else "（↓%.2f）" % abs(dlt)
+                lines_h.append(f"**{label}**：{v:.2f} {arrow}")
+            lines_h.append("")
+            lines_h.append("**其他银行牌价（每日定盘）**")
+            for short, (v, vt) in (web or {}).items():
+                lines_h.append(f"{short}：{v:.2f}（{vt}）")
+            lines_h.append("")
+            if diff_txt:
+                lines_h.append("溢价(vs上金所)：" + diff_txt)
+            if pushplus(f"📈 金价行情 {bj.tm_hour:02d}:00", "\n\n".join(lines_h)):
+                state["hourly_key"] = hh_key
+                hourly_sent = True
+
     if (bj.tm_hour, bj.tm_min) >= EVENING_REPORT and not is_weekend \
             and state.get("evening_date") != today:
         # 每日21:30档：当日各银行最高价/最低价（带时间）
@@ -393,7 +423,7 @@ def main():
                 print("日报推送失败，下小时重试")
         except Exception as e:
             print("晚间日报生成失败（下小时重试）:", e)
-    if not alerts and (state.get("evening_date") == today or is_weekend or (bj.tm_hour, bj.tm_min) < EVENING_REPORT):
+    if not alerts and not hourly_sent and (state.get("evening_date") == today or is_weekend or (bj.tm_hour, bj.tm_min) < EVENING_REPORT):
         print("非事件提醒，跳过推送（仅跌破/收复765时提醒）")
     json.dump(state, open(STATE, "w"), ensure_ascii=False)
 
