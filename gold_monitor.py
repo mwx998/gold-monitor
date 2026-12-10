@@ -12,6 +12,7 @@ import time, secrets, json, hashlib, hmac, urllib.request, urllib.parse, urllib.
 
 TOKEN = os.environ.get("GOLD_TOKEN", "")
 SCT_KEY = os.environ.get("SERVERCHAN_KEY", "")
+PP_TOKEN = os.environ.get("PUSHPLUS_TOKEN", "")   # PushPlus（主通道，200条/天）
 THRESHOLD = 765.0          # 银行小金条跌破该价提醒
 EVENING_REPORT = (21, 30)   # 每日21:30档播报当日高低价（北京时间，落在21:30后的首次运行执行）
 BASE = "https://mp.68gold.cn"
@@ -119,6 +120,43 @@ def serverchan(title, text, retries=1):
             time.sleep(3)
     return False
 
+def pushplus(title, text, retries=1):
+    """PushPlus 推送（主通道），失败返回 False"""
+    if not PP_TOKEN:
+        return False
+    data = urllib.parse.urlencode({
+        "token": PP_TOKEN, "title": title[:100],
+        "content": text, "template": "markdown",
+    }).encode()
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request("https://www.pushplus.plus/send", data=data)
+            r = json.loads(urllib.request.urlopen(req, timeout=15).read())
+            ok = r.get("code") == 200
+            if ok:
+                print("微信推送: PUSH_OK (pushplus)")
+                return True
+            print("pushplus 失败:", r.get("msg") or r)
+            # 未实名/额度耗尽等硬错误，直接降级到备用通道
+            if attempt >= retries:
+                return False
+        except Exception as e:
+            print(f"pushplus 异常(尝试{attempt+1}):", e)
+            if attempt >= retries:
+                return False
+            time.sleep(3)
+    return False
+
+def notify(title, text):
+    """统一推送入口：PushPlus 优先，失败自动切 Server酱兜底；两者都失败返回 False"""
+    if pushplus(title, text):
+        return True
+    if SCT_KEY:
+        print("→ 降级到 Server酱 备用通道")
+        return serverchan(title, text)
+    print("所有推送通道均不可用")
+    return False
+
 def main():
     # ── 1. 拉取数据（含令牌过期/接口异常通知） ──
     try:
@@ -139,9 +177,9 @@ def main():
         json.dump(_st, open(STATE, "w"), ensure_ascii=False)
         if not _already:
             if e.code in (401, 403):
-                _ok = serverchan("🔴 金价监控令牌过期", "接口返回 %d，需要重新用 Fiddler 抓包换新令牌，否则监控已停摆。\n（今日仅提醒一次，避免刷爆额度）" % e.code)
+                _ok = notify("🔴 金价监控令牌过期", "接口返回 %d，需要重新用 Fiddler 抓包换新令牌，否则监控已停摆。\n（今日仅提醒一次，避免刷爆额度）" % e.code)
             else:
-                _ok = serverchan("🔴 金价监控异常", "接口返回 HTTP %d，本次运行失败，自动重试。\n（今日仅提醒一次）" % e.code)
+                _ok = notify("🔴 金价监控异常", "接口返回 HTTP %d，本次运行失败，自动重试。\n（今日仅提醒一次）" % e.code)
             # 仅在推送成功后才标记已告警，避免额度用尽时当天彻底收不到
             if _ok:
                 _st[_key] = _today
@@ -310,7 +348,7 @@ def main():
             title = f"⚠️ 金价盘中触及{THRESHOLD:.0f}下方"
         else:
             title = f"⚠️ 金价跌破{THRESHOLD:.0f}提醒"
-        serverchan(title, body_md)
+        notify(title, body_md)
     if (bj.tm_hour, bj.tm_min) >= EVENING_REPORT and not is_weekend \
             and state.get("evening_date") != today:
         # 每日21:30档：当日各银行最高价/最低价（带时间）
@@ -349,7 +387,7 @@ def main():
                 lines_e.append("（其他银行牌价暂缺）")
                 print("晚报补充行情失败（跳过该节）:", e)
             lines_e.append(f"数据时间 {data_time}")
-            if serverchan(f"📊 每日金价回顾 {today[5:]}", "\n\n".join(lines_e)):
+            if notify(f"📊 每日金价回顾 {today[5:]}", "\n\n".join(lines_e)):
                 state["evening_date"] = today  # 推送成功才标记，失败下小时重试
             else:
                 print("日报推送失败，下小时重试")
