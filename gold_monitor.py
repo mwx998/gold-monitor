@@ -8,7 +8,7 @@
 #   - 周末(北京时间)休市不播报; 数据时间未变化不播报; 数据时间缺失视为未更新
 #   - 跌破/收复只在穿越瞬间提醒; 数据源异常时保持状态不误报
 #   - 价格值类型防御; 令牌过期/接口异常主动微信通知
-import time, secrets, json, hashlib, hmac, urllib.request, urllib.parse, urllib.error, os, sys, re
+import time, secrets, json, hashlib, hmac, urllib.request, urllib.parse, urllib.error, os, re
 
 TOKEN = os.environ.get("GOLD_TOKEN", "")
 SCT_KEY = os.environ.get("SERVERCHAN_KEY", "")
