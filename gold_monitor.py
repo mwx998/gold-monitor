@@ -175,14 +175,14 @@ def pushplus(title, text, retries=1):
     return False
 
 def notify(title, text):
-    """事件提醒入口：Server酱 优先（沿用原逻辑），失败自动切 PushPlus 兜底"""
-    if SCT_KEY and serverchan(title, text):
-        return True
-    if PP_TOKEN:
-        print("→ Server酱 不可用，降级到 PushPlus 兜底")
-        return pushplus(title, text)
-    print("所有推送通道均不可用")
-    return False
+    """事件提醒入口：双通道同时发送（任一条成功即视为送达）。
+    Server酱 免费额度仅 5 条/天，PushPlus 有 200 条/天；
+    两边都发可避免单一通道限流/超时导致漏报。"""
+    ok_sc = serverchan(title, text) if SCT_KEY else False
+    ok_pp = pushplus(title, text) if PP_TOKEN else False
+    if not (ok_sc or ok_pp):
+        print("所有推送通道均失败")
+    return ok_sc or ok_pp
 
 def main():
     # ── 1. 拉取数据（含令牌过期/接口异常通知） ──
