@@ -265,7 +265,11 @@ def main():
         return
 
     # ── 3. 状态更新 ──
-    state.update({"ts": time.time(), "prices": cur, "data_time": data_time})
+    # 降级模式(仅牌价)时不覆盖 prices，保留上次完整行情，避免恢复后涨跌箭头全部丢失
+    if mp_ok:
+        state.update({"ts": time.time(), "prices": cur, "data_time": data_time})
+    else:
+        state.update({"ts": time.time(), "data_time": data_time})
     json.dump(state, open(STATE, "w"), ensure_ascii=False)
 
     print(f"数据时间 {data_time}")
@@ -313,10 +317,12 @@ def main():
     if mp_ok:
         try:
             daily = call_api("/api/miniprogram/statistics/daily").get("data", {}).get("today", {}).get("summary", {})
-            today = daily.get("ICBC", {}).get("5g", {}).get("high_time", "")[:10] or time.strftime("%Y-%m-%d", now_bj())
+            # 注意：这里必须用独立变量。绝不能覆盖外层 today，
+            # 否则当数据源日期滞后(如仍未切到今日)时，晚报判重会被带偏导致重复发送。
+            doy = daily.get("ICBC", {}).get("5g", {}).get("high_time", "")[:10] or today
             low_alerted = state.get("low_alerted", {})
-            if low_alerted.get("date") != today:
-                low_alerted = {"date": today, "banks": []}
+            if low_alerted.get("date") != doy:
+                low_alerted = {"date": doy, "banks": []}
             for code, cname, spec in SHOW:
                 if not cname.startswith(BANK_PREFIX):
                     continue
@@ -352,7 +358,8 @@ def main():
         notify(title, body_md)
     # ── 每小时行情播报（PushPlus 专属，工作日 8:00-20:00） ──
     hourly_sent = False
-    if PP_TOKEN and not is_weekend and HOURLY_RANGE[0] <= bj.tm_hour <= HOURLY_RANGE[1]:
+    # 降级模式(无实时4家行情)下不发整点播报：内容大面积为空，徒增骚扰
+    if PP_TOKEN and mp_ok and not is_weekend and HOURLY_RANGE[0] <= bj.tm_hour <= HOURLY_RANGE[1]:
         hh_key = f"{today} {bj.tm_hour:02d}"
         if state.get("hourly_key") != hh_key:
             lines_h = [f"### 金价行情 {bj.tm_hour:02d}:00", ""]
@@ -368,11 +375,12 @@ def main():
                     if abs(dlt) >= 0.01:
                         arrow = "（↑%.2f）" % dlt if dlt > 0 else "（↓%.2f）" % abs(dlt)
                 lines_h.append(f"**{label}**：{v:.2f} {arrow}")
-            lines_h.append("")
-            lines_h.append("**其他银行牌价（每日定盘）**")
-            for short, (v, vt) in (web or {}).items():
-                lines_h.append(f"{short}：{v:.2f}（{vt}）")
-            lines_h.append("")
+            if web:
+                lines_h.append("")
+                lines_h.append("**其他银行牌价（每日定盘）**")
+                for short, (v, vt) in web.items():
+                    lines_h.append(f"{short}：{v:.2f}（{vt}）")
+                lines_h.append("")
             if diff_txt:
                 lines_h.append("溢价(vs上金所)：" + diff_txt)
             if pushplus(f"📈 金价行情 {bj.tm_hour:02d}:00", "\n\n".join(lines_h)):
@@ -475,7 +483,7 @@ tr:nth-child(even){{background:#1a1a1a}}.up{{color:#ff6b6b}}.down{{color:#51cf66
 .scroll{{overflow-x:auto}}
 </style></head><body>
 <h1><span class="gold">◆</span> 小黄鱼数据工坊 · 金价监控</h1>
-<div class="time">数据时间：{data_time} ｜ 每10分钟检测；跌破/收复765微信提醒，每日21:30晚报</div>
+<div class="time">数据时间：{data_time} ｜ 每10分钟检测；跌破/收复765微信提醒；工作日8-20点每小时行情；每日21:30晚报</div>
 {alert_banner}
 <table><tr><th>品种</th><th>价格</th><th>变化</th></tr>{trs}</table>
 <h1 style="font-size:16px">近期走势（最近48次采集）</h1>
