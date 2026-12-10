@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # 小黄鱼数据工坊 金价监控 - GitHub Actions 最终加固版
-# 推送: Server酱(Secrets: SERVERCHAN_KEY)  令牌: Secrets: GOLD_TOKEN
+# 推送: Server酱(Secrets: SERVERCHAN_KEY) + PushPlus(Secrets: PUSHPLUS_TOKEN)
+# 令牌: Secrets: GOLD_TOKEN
 # 设计要点:
-#   - 网络请求自动重试(2次), 连续失败才告警
-#   - 微信推送失败自动重试(2次)
-#   - 免费版每日额度管理: 播报每日上限4条, 事件提醒(跌破/收复/令牌/异常)不受限
-#   - 周末(北京时间)休市不播报; 数据时间未变化不播报; 数据时间缺失视为未更新
-#   - 跌破/收复只在穿越瞬间提醒; 数据源异常时保持状态不误报
-#   - 价格值类型防御; 令牌过期/接口异常主动微信通知
+#   - 网络请求自动重试(2次), 4xx 不重试(鉴权错误重试无意义); 连续失败才告警
+#   - 跌破/收复 只在穿越瞬间提醒; 定盘价低于阈值每家每天一次
+#   - PushPlus: 工作日 8-20 点每整点推送行情(13条/天)
+#   - Server酱 + PushPlus 双通道: 事件提醒与晚报两边都发, 任一条送达即可
+#   - 周末(北京时间)休市不播报; 数据时间未变化不写入历史
+#   - 令牌过期/接口异常时降级为仅定盘价监控(不整体停摆), 每日最多告警一次
+#   - 价格值类型防御; 令牌恢复后自动清除页面"已中断"标记
 import time, secrets, json, hashlib, hmac, urllib.request, urllib.parse, urllib.error, os, re
 
 TOKEN = os.environ.get("GOLD_TOKEN", "")
@@ -73,6 +75,18 @@ def fetch_web_banks(retries=1):
     print("补充行情抓取失败（不影响主监控）:", last)
     return {}
 
+_DAILY_CACHE = {}
+
+def get_daily():
+    """当日统计（含日内高低）。主流程与晚报各用一次，缓存避免重复请求。"""
+    if "v" not in _DAILY_CACHE:
+        try:
+            _DAILY_CACHE["v"] = call_api("/api/miniprogram/statistics/daily").get("data", {}) or {}
+        except Exception as e:
+            print("日内统计获取失败（不影响主流程）:", e)
+            _DAILY_CACHE["v"] = {}
+    return _DAILY_CACHE["v"]
+
 def load_history():
     """读取历史：兼容旧的单行 JSON 数组格式与新 JSONL（每行一条）格式"""
     if not os.path.exists(HISTORY):
@@ -120,6 +134,14 @@ def call_api(path, token=None, method="GET", body="", retries=2):
             "User-Agent": "Mozilla/5.0 MicroMessenger/7.0.20.1781 MiniProgramEnv/Windows"})
         try:
             return json.loads(urllib.request.urlopen(req, timeout=20).read())
+        except urllib.error.HTTPError as e:
+            # 4xx 是客户端/鉴权类永久错误（如令牌过期401），重试无意义且白等，
+            # 直接抛出交由上层做"每日一次"告警；5xx 才值得重试。
+            if 400 <= e.code < 500:
+                raise
+            last_exc = e
+            if attempt < retries:
+                time.sleep(3)
         except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
             last_exc = e
             if attempt < retries:
@@ -175,14 +197,27 @@ def pushplus(title, text, retries=1):
     return False
 
 def notify(title, text):
-    """事件提醒入口：双通道同时发送（任一条成功即视为送达）。
+    """事件提醒入口：双通道并行发送（任一条成功即视为送达）。
     Server酱 免费额度仅 5 条/天，PushPlus 有 200 条/天；
-    两边都发可避免单一通道限流/超时导致漏报。"""
-    ok_sc = serverchan(title, text) if SCT_KEY else False
-    ok_pp = pushplus(title, text) if PP_TOKEN else False
-    if not (ok_sc or ok_pp):
+    两边都发可避免单一通道限流/超时导致漏报。
+    并行可把最坏耗时从两次超时累加(约30秒)压到单次超时(15秒)。"""
+    import threading
+    res = {}
+    def _sc():
+        try: res["sc"] = serverchan(title, text)
+        except Exception as e: print("serverchan 异常:", e); res["sc"] = False
+    def _pp():
+        try: res["pp"] = pushplus(title, text)
+        except Exception as e: print("pushplus 异常:", e); res["pp"] = False
+    ths = []
+    if SCT_KEY: ths.append(threading.Thread(target=_sc))
+    if PP_TOKEN: ths.append(threading.Thread(target=_pp))
+    for t in ths: t.start()
+    for t in ths: t.join()
+    ok = bool(res.get("sc") or res.get("pp"))
+    if not ok:
         print("所有推送通道均失败")
-    return ok_sc or ok_pp
+    return ok
 
 def main():
     # ── 1. 拉取数据（含令牌过期/接口异常通知） ──
@@ -345,7 +380,7 @@ def main():
     # 日内最低兜底：瞬时跌破（采样间隙漏掉）也能发现，每银行每天最多提醒一次
     if mp_ok:
         try:
-            daily = call_api("/api/miniprogram/statistics/daily").get("data", {}).get("today", {}).get("summary", {})
+            daily = (get_daily().get("today") or {}).get("summary") or {}
             # 注意：这里必须用独立变量。绝不能覆盖外层 today，
             # 否则当数据源日期滞后(如仍未切到今日)时，晚报判重会被带偏导致重复发送。
             doy = daily.get("ICBC", {}).get("5g", {}).get("high_time", "")[:10] or today
@@ -422,7 +457,7 @@ def main():
         lines_e = ["### 每日金价回顾（当日高低）", ""]
         try:
             if mp_ok:
-                daily = call_api("/api/miniprogram/statistics/daily").get("data", {})
+                daily = get_daily()
                 summ = (daily.get("today") or {}).get("summary") or {}
                 for code, cname, spec in SHOW:
                     if not cname.startswith(BANK_PREFIX):
@@ -510,11 +545,23 @@ tr:nth-child(even){{background:#1a1a1a}}.up{{color:#ff6b6b}}.down{{color:#51cf66
 .scroll{{overflow-x:auto}}
 </style></head><body>
 <h1><span class="gold">◆</span> 小黄鱼数据工坊 · 金价监控</h1>
-<div class="time">数据时间：{data_time} ｜ 每10分钟检测；跌破/收复765微信提醒；工作日8-20点每小时行情；每日21:30晚报</div>
+<div class="time">数据时间：<span id="dt">{data_time}</span><span id="stale"></span> ｜ 每10分钟检测；跌破/收复765微信提醒；工作日8-20点每小时行情；每日21:30晚报</div>
 {alert_banner}
 <table><tr><th>品种</th><th>价格</th><th>变化</th></tr>{trs}</table>
 <h1 style="font-size:16px">近期走势（最近48次采集）</h1>
 <div class="scroll"><table><tr><th>时间</th>{head}</tr>{hist_rows}</table></div>
+<script>
+// 前端判断数据新鲜度：若采集时间早于当前 25 分钟以上，顶部标红提示（防止断更时误以为实时）
+(function(){{
+  var dt=document.getElementById('dt'), st=document.getElementById('stale');
+  if(!dt||!st) return;
+  var raw=(dt.textContent||'').trim().slice(0,19);
+  var t=new Date(raw.replace(/-/g,'/')); 
+  if(isNaN(t.getTime())) return;
+  var min=Math.floor((Date.now()-t.getTime())/60000);
+  if(min>=25){{ st.innerHTML=' ｜ <span style="color:#ff8787">⚠ 数据已 '+min+' 分钟未更新</span>'; }}
+}})();
+</script>
 </body></html>"""
     open(HTML, "w").write(html)
 
