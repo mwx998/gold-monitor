@@ -79,6 +79,7 @@ jobs:
       - name: Monitor loop
         run: |
           set +e   # 关键：脚本 sys.exit(1) 时不要中断循环
+          date +%s > /tmp/job_start
           git config user.name "gold-bot"
           git config user.email "bot@users.noreply.github.com"
           git config http.postBuffer 52428800
@@ -104,8 +105,16 @@ jobs:
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
-          # 防止异常快速失败导致无限紧链接力：最少间隔 4 分钟
-          sleep 240
+          # 防跑飞：仅当本轮异常短命(<3分钟)时才等待；正常跑满50分钟的job无需额外等待，
+          # 否则每个job间固定空窗会累积成每天近2小时不监控的盲区
+          START_TS=$(cat /tmp/job_start 2>/dev/null || echo 0)
+          NOW_TS=$(date +%s)
+          RAN=$(( NOW_TS - START_TS ))
+          echo "job ran ${RAN}s"
+          if [ "$RAN" -lt 180 ]; then
+            echo "short run detected, wait 120s before chaining"
+            sleep 120
+          fi
           echo "trigger next loop run"
           for t in 1 2 3; do
             code=$(curl -s -o /tmp/dispatch.out -w '%{http_code}' -X POST \
