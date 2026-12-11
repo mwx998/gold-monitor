@@ -107,12 +107,22 @@ jobs:
             rc=$?
             echo "--- round $i done rc=$rc $(date -u +%FT%TZ) ---" >> round.log
             tail -c 4000 round.log > round.tail; mv round.tail round.log
-            git add -A gold_state.json history.json index.html round.log 2>/dev/null || true
-            git commit --allow-empty -m "update $(date -u +%FT%TZ) rc=$rc" >/dev/null || true
-            if ! timeout 90 git push -q origin HEAD:main; then
-              echo "::warning::push failed, try rebase once"
-              timeout 90 git pull --rebase -q origin main || true
-              timeout 90 git push -q origin HEAD:main || echo "::warning::push still failed, skip this round"
+            # 控制提交节奏：GitHub Pages 每小时约 10 次构建上限，每轮都 push 会踩线导致构建失败。
+            # 策略：发生推送的轮次立即同步；平时每 2 轮同步一次；本轮最后一轮必须同步。
+            DO_PUSH=0
+            if [ -f push_now.flag ]; then DO_PUSH=1; rm -f push_now.flag; echo "push_now: 本轮有推送,立即同步"; fi
+            if [ $((i % 2)) -eq 1 ]; then DO_PUSH=1; fi
+            if [ "$i" -eq 6 ]; then DO_PUSH=1; fi
+            if [ "$DO_PUSH" -eq 1 ]; then
+              git add -A gold_state.json history.json index.html round.log 2>/dev/null || true
+              git commit --allow-empty -m "update $(date -u +%FT%TZ) rc=$rc" >/dev/null || true
+              if ! timeout 90 git push -q origin HEAD:main; then
+                echo "::warning::push failed, try rebase once"
+                timeout 90 git pull --rebase -q origin main || true
+                timeout 90 git push -q origin HEAD:main || echo "::warning::push still failed, skip this round"
+              fi
+            else
+              echo "本轮不同步（攒到下一轮，降低 Pages 构建频率）"
             fi
             if [ "$i" -lt 6 ]; then sleep 600; fi
           done
