@@ -217,6 +217,12 @@ def notify(title, text):
     ok = bool(res.get("sc") or res.get("pp"))
     if not ok:
         print("所有推送通道均失败")
+    else:
+        # 标记本轮发生了推送，workflow 收到后立即 push，保证页面与推送同步
+        try:
+            open("push_now.flag", "w").write("1")
+        except Exception:
+            pass
     return ok
 
 def main():
