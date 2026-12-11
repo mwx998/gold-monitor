@@ -318,13 +318,29 @@ def main():
                 delta = f"（{'↑' if dd > 0 else '↓'}{abs(dd):.2f}）"
             rows.append((f"{label}", v, f"（牌价{vt}）{delta}", "" if not delta else ("up" if "↑" in delta else "down")))
             md.append(f"{label}: **{v:.2f}**（牌价{vt}）{delta}")
+    # 补充行情(JIJINHAO 9家)连续失败计数：避免9家银行牌价悄悄消失而无人察觉
+    if web:
+        state["web_fail"] = 0
+    else:
+        state["web_fail"] = int(state.get("web_fail") or 0) + 1
+
     if not cur:
-        # 接口200但无价格数据（数据源异常）：保持原状态，不推送，防误报收复
+        # 两个数据源都没拿到：保持原状态不误报，但连续失败必须告警（否则监控静默失灵）
         print("⚠️ 接口未返回任何价格数据（数据源异常），本次跳过")
-        state.pop("last_error", None)  # 接口已连通(非401)，清掉中断标记
+        state.pop("last_error", None)
         state["ts"] = time.time()
+        _today0 = time.strftime("%Y-%m-%d", now_bj())
+        state["allfail"] = int(state.get("allfail") or 0) + 1
+        if state["allfail"] >= 3 and state.get("allfail_alert_date") != _today0:
+            state["allfail_alert_date"] = _today0
+            json.dump(state, open(STATE, "w"), ensure_ascii=False)
+            notify("🔴 金价监控数据源全部失败",
+                   "连续 %d 轮未取到任何价格（含补充银行牌价），监控实际已失效。\n"
+                   "请检查令牌或数据源是否变更。" % state["allfail"])
+            return
         json.dump(state, open(STATE, "w"), ensure_ascii=False)
         return
+    state["allfail"] = 0
 
     # ── 3. 状态更新 ──
     # 降级模式(仅牌价)时不覆盖 prices，保留上次完整行情，避免恢复后涨跌箭头全部丢失
@@ -345,18 +361,29 @@ def main():
     bj = now_bj()
     is_weekend = bj.tm_wday >= 5
     today = time.strftime("%Y-%m-%d", bj)
+    # 9家银行牌价连续 6 轮(约1小时)取不到 → 提醒一次/天，避免静默丢数据
+    if state.get("web_fail", 0) >= 6 and state.get("web_alert_date") != today:
+        state["web_alert_date"] = today
+        alerts.append("⚠️ 补充银行牌价连续 6 轮获取失败，中行/农行等 9 家行情暂时缺失（主监控不受影响）")
     realtime_banks = {f"{cn} {sp}" for _, cn, sp in SHOW if cn.startswith(BANK_PREFIX)}
-    any_below = any(v < THRESHOLD for l, v in cur.items() if l in realtime_banks)
-    was_below = state.get("below", False)
-    # 降级模式（小黄鱼不可用）下没有实时4家数据，状态机不可信，跳过以免误报"收复"
+    # 逐家状态机：只对本轮"确有数据"的银行判定穿越。
+    # 旧实现用 any() 汇总：某家此前跌破、本轮该家数据缺失时，会把"缺席"误判成"收复"，
+    # 并翻转 below 状态，导致次日再误报一次跌破。改为按银行逐家跟踪。
+    now_below = {l for l, v in cur.items() if l in realtime_banks and v < THRESHOLD}
+    prev_below = set(state.get("below_banks") or [])
+    if not prev_below and state.get("below"):     # 兼容旧状态文件（只有 below 布尔）
+        prev_below = {l for l, v in (state.get("prices") or {}).items()
+                      if l in realtime_banks and isinstance(v, (int, float)) and v < THRESHOLD}
     if mp_ok:
-        if any_below and not was_below:
-            for label, v in cur.items():
-                if label in realtime_banks and v < THRESHOLD:
-                    alerts.append(f"⚠️ {label} 现价 **{v:.2f}** 元/克，已跌破 {THRESHOLD:.0f} 元/克！")
-        elif was_below and not any_below:
-            alerts.append(f"✅ 银行小金条价格已收复 {THRESHOLD:.0f} 元/克。")
-        state["below"] = any_below
+        for label in sorted(now_below - prev_below):
+            alerts.append(f"⚠️ {label} 现价 **{cur[label]:.2f}** 元/克，已跌破 {THRESHOLD:.0f} 元/克！")
+        for label in sorted(prev_below - now_below):
+            if label in cur:      # 仅当本轮确实拿到该家价格且已回到阈值上方，才算真收复
+                alerts.append(f"✅ {label} 已收复 {THRESHOLD:.0f} 元/克（现 {cur[label]:.2f}）。")
+        # 本轮缺数据的银行保留原状态，避免它下次出现时重复报"跌破"
+        carry = prev_below - set(cur.keys())
+        state["below_banks"] = sorted(now_below | carry)
+        state["below"] = bool(now_below | carry)
 
     # 补充银行（每日定盘价）跌破检测：定盘价<765 → 每银行每天提醒一次
     try:
@@ -413,12 +440,17 @@ def main():
         body_md = "\n\n".join(alerts) + "\n\n---\n\n### 小黄鱼金价监控\n\n数据时间 " + data_time + "\n\n" + "\n\n".join(md)
         if diff_txt:
             body_md += "\n\n溢价(vs上金所)：" + diff_txt
-        if any("收复" in a for a in alerts):
+        _has_low = any(("跌破" in a) or ("低于" in a) or ("日内最低" in a) or ("获取失败" in a) for a in alerts)
+        _has_back = any("收复" in a for a in alerts)
+        if _has_low and _has_back:
+            title = f"⚠️ 部分跌破{THRESHOLD:.0f}／部分收复"
+        elif _has_low:
+            title = (f"⚠️ 金价盘中触及{THRESHOLD:.0f}下方"
+                     if all("日内最低" in a for a in alerts) else f"⚠️ 金价跌破{THRESHOLD:.0f}提醒")
+        elif _has_back:
             title = f"✅ 金价收复{THRESHOLD:.0f}"
-        elif all("日内最低" in a for a in alerts):
-            title = f"⚠️ 金价盘中触及{THRESHOLD:.0f}下方"
         else:
-            title = f"⚠️ 金价跌破{THRESHOLD:.0f}提醒"
+            title = "⚠️ 金价监控提醒"
         notify(title, body_md)
     # ── 每小时行情播报（PushPlus 专属，工作日 8:00-20:00） ──
     hourly_sent = False
