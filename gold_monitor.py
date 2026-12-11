@@ -66,7 +66,9 @@ def fetch_web_banks(retries=1):
                 if not (100 < v < 2000):  # 合理范围
                     continue
                 # 时间戳是 UTC，转北京时间（GitHub runner 为 UTC，显式 +8 小时）
-                t = (_dt(1970, 1, 1) + _td(milliseconds=q["time"]) + _td(hours=8)).strftime("%H:%M") if q.get("time") else ""
+                # 注意用 .get 取值：个别品种缺 time 字段时不能让整批 9 家一起丢失
+                _qt = q.get("time")
+                t = (_dt(1970, 1, 1) + _td(milliseconds=float(_qt)) + _td(hours=8)).strftime("%H:%M") if _qt else ""
                 out[short] = (v, ("昨收 " if is_prev else "") + t)
             return out
         except Exception as e:
@@ -325,11 +327,14 @@ def main():
                 delta = f"（{'↑' if dd > 0 else '↓'}{abs(dd):.2f}）"
             rows.append((f"{label}", v, f"（牌价{vt}）{delta}", "" if not delta else ("up" if "↑" in delta else "down")))
             md.append(f"{label}: **{v:.2f}**（牌价{vt}）{delta}")
-    # 补充行情(JIJINHAO 9家)连续失败计数：避免9家银行牌价悄悄消失而无人察觉
-    if web:
+    # 补充行情(JIJINHAO 9家)健康度计数：全丢或只剩零星几家都算异常，
+    # 避免"悄悄少几家"而无人察觉（>=6 家视为正常）
+    if len(web) >= 6:
         state["web_fail"] = 0
     else:
         state["web_fail"] = int(state.get("web_fail") or 0) + 1
+        if web:
+            print("⚠️ 补充银行仅返回 %d/%d 家：%s" % (len(web), len(JIJINHAO_CODES), list(web)))
 
     if not cur:
         # 两个数据源都没拿到：保持原状态不误报，但连续失败必须告警（否则监控静默失灵）
