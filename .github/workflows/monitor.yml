@@ -12,6 +12,11 @@ on:
   schedule:
     - cron: '7 * * * *'
   workflow_dispatch:
+    inputs:
+      source:
+        description: 'chain=由上一个run接力触发；其它=cron或手动'
+        required: false
+        default: 'manual'
 
 permissions:
   contents: write
@@ -38,6 +43,8 @@ jobs:
           python-version: '3.11'
 
       - name: Detect gap and notify
+        env:
+          SOURCE: ${{ github.event.inputs.source || 'cron' }}
         run: |
           python - <<'PY'
           import json, time, os, urllib.parse, urllib.request
@@ -74,9 +81,19 @@ jobs:
               return False
           if age > 20:
               send("⚠ 金价监控曾中断", f"监控已中断约 {int(age)} 分钟，现已自动恢复。")
+          # 幂等启动：cron/手动触发时，若数据仍新鲜，说明已有另一条 run 正在正常采价，
+          # 本轮直接跳过，避免两条 run 串行堆积把监控间隔越拖越长。
+          # 接力触发(chain)无条件执行，保证接力链不断。
+          is_chain = os.environ.get("SOURCE") in ("chain", "manual")  # 手动触发也强制跑
+          fresh = (0 <= age < 12)
+          should = 1 if (is_chain or not fresh) else 0
+          print("SOURCE=%s FRESH=%s SHOULD_RUN=%d" % (os.environ.get("SOURCE"), fresh, should))
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write("SHOULD_RUN=%d\n" % should)
           PY
 
       - name: Monitor loop
+        if: env.SHOULD_RUN != '0'
         run: |
           set +e   # 关键：脚本 sys.exit(1) 时不要中断循环
           date +%s > /tmp/job_start
@@ -101,7 +118,7 @@ jobs:
           done
 
       - name: Chain next run
-        if: always()
+        if: always() && env.SHOULD_RUN != '0'
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
@@ -121,8 +138,9 @@ jobs:
               -H "Authorization: token $GH_PAT" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/${{ github.repository }}/actions/workflows/monitor.yml/dispatches" \
-              -d '{"ref":"main"}')
+              -d '{"ref":"main","inputs":{"source":"chain"}}')
             echo "dispatch HTTP $code"; cat /tmp/dispatch.out
             if [ "$code" = "204" ]; then break; fi
             sleep 10
           done
+
