@@ -118,10 +118,21 @@ jobs:
           done
 
       - name: Chain next run
-        if: always() && env.SHOULD_RUN != '0'
+        if: ${{ !cancelled() && env.SHOULD_RUN != '0' }}
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
+          # 若已有排队中的 run，就不再接力，避免队列堆积（cancel/重复触发最容易导致）
+          # 统计"排队中"的 run（含 concurrency 阻塞的 pending/waiting），用 jq 避免嵌套引号问题
+          queued=$(curl -s -H "Authorization: token $GH_PAT" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runs?per_page=30" \
+            | jq '[.workflow_runs[] | select(.name=="gold-monitor" and (.status|IN("queued","pending","waiting","requested")))] | length' 2>/dev/null || echo 0)
+          queued=${queued:-0}
+          echo "queued runs: $queued"
+          if [ "$queued" -gt 0 ]; then
+            echo "已有排队run，跳过接力，避免堆积"
+            exit 0
+          fi
           # 防跑飞：仅当本轮异常短命(<3分钟)时才等待；正常跑满50分钟的job无需额外等待，
           # 否则每个job间固定空窗会累积成每天近2小时不监控的盲区
           START_TS=$(cat /tmp/job_start 2>/dev/null || echo 0)
