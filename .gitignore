@@ -1,5 +1,4 @@
 push_now.flag
-round.log
 round.tail
 __pycache__/
 *.pyc
