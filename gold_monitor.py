@@ -265,6 +265,7 @@ def main():
         except Exception:
             state = {}
     prev = state.get("prices", {})
+    history = load_history()   # 提前加载：整点播报需用它取"约1小时前"的价格做对比
     data_time = d.get("时间", "") or ""
     if not mp_ok:
         # 降级模式：小黄鱼接口不可用，仅展示金投网定盘价
@@ -459,7 +460,25 @@ def main():
         hh_key = f"{today} {bj.tm_hour:02d}"
         if state.get("hourly_key") != hh_key:
             lines_h = [f"### 金价行情 {bj.tm_hour:02d}:00", ""]
-            prev_h = prev   # 与上一轮（约10分钟前）对比
+            # 与"约1小时前"的采集对比（整点播报看小时级变化更有意义）；
+            # 历史里找不到足够早的记录时退回上一次采样值
+            prev_h = prev
+            try:
+                import datetime as _dtc
+                _now_ts = time.mktime(time.strptime(today + " %02d:00:00" % bj.tm_hour, "%Y-%m-%d %H:%M:%S"))
+                _best, _best_gap = None, 1e9
+                for _x in (history or [])[-80:]:
+                    try:
+                        _xt = time.mktime(time.strptime(_x["time"][:19], "%Y-%m-%d %H:%M:%S"))
+                    except Exception:
+                        continue
+                    _gap = abs((_now_ts - _xt) - 3600)   # 目标：恰好 1 小时前
+                    if _gap < _best_gap and _x.get("prices"):
+                        _best, _best_gap = _x["prices"], _gap
+                if _best and _best_gap < 1800:   # 容差 30 分钟内才采用
+                    prev_h = _best
+            except Exception as _e:
+                print("整点对比基准计算失败，退回上一轮:", _e)
             for label in [f"{cn} {sp}" for _, cn, sp in SHOW if cn.startswith(BANK_PREFIX)]:
                 v = cur.get(label)
                 if v is None:
@@ -535,7 +554,7 @@ def main():
     trs = "\n".join(
         f'<tr class="{cls}"><td>{label}</td><td>{v:.2f}</td><td>{delta}</td></tr>'
         for label, v, delta, cls in rows)
-    history = load_history()
+    # history 已在 main 开头加载
     # 只在数据完整有效时记录历史：降级(仅定盘价)、时间异常(空/截断)一律不写入，避免污染走势
     _hist_ok = mp_ok and isinstance(data_time, str) and re.match(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$', data_time) and len(cur) >= 5
     if _hist_ok and (not history or history[-1].get("time") != data_time):
@@ -545,7 +564,9 @@ def main():
     # 避免每 10 分钟提交一次时把 700KB 整文件重新压入历史导致仓库快速膨胀。
     with open(HISTORY, "w") as _hf:
         _hf.write("\n".join(json.dumps(x, ensure_ascii=False) for x in history))
-    labels = [r[0] for r in rows]
+    # 列固定：用"标准品种顺序 + 本轮出现的补充品种"，避免某轮缺数据时表格列来回跳动
+    _std = [(f"{cn} {sp}" if sp else cn + UNIT.get(code, "")) for code, cn, sp in SHOW]
+    labels = _std + [l for l in (r[0] for r in rows) if l not in _std]
     hist_rows = "\n".join(
         "<tr><td>%s</td>%s</tr>" % (h["time"], "".join(
             "<td>%s</td>" % h["prices"].get(l, "-") for l in labels))
@@ -557,11 +578,13 @@ def main():
     try:
         _le = state.get("last_error") or {}
         if _le and _le.get("code"):
+            _head_txt = "🔴 监控已中断" if not mp_ok else "🟡 主数据源异常"
             alert_banner = ('<div style="background:#5c1a1a;border:2px solid #ff6b6b;padding:14px;border-radius:8px;margin-bottom:16px">'
-                            '<b>🔴 监控已中断</b><br>'
+                            '<b>' + _head_txt + '</b><br>'
                             + _le.get("msg", "") +
                             '<br><span style="color:#ffb3b3;font-size:13px">首次发生：' + _le.get("time", "") +
-                            ' ｜ 下方为最后一次成功采集的数据</span></div>') + alert_banner
+                            (' ｜ 下方为最后一次成功采集的完整数据' if not mp_ok else ' ｜ 4家实时银行为最后成功采集值，9家定盘价正常') +
+                            '</span></div>') + alert_banner
     except Exception:
         pass
     html = f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
