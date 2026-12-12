@@ -42,6 +42,15 @@ jobs:
         with:
           python-version: '3.11'
 
+      # 关键：cron 触发的 run 可能因 concurrency 排队而延迟启动，
+      # checkout 拿到的是"触发时刻"的旧快照（曾出现排队27分钟 → 读到30分钟前的状态 →
+      # 误报"监控已中断"）。这里强制同步到远端最新，保证状态/历史是当下的。
+      - name: Sync latest data from remote
+        run: |
+          git fetch --depth=1 origin main
+          git reset --hard origin/main
+          echo "synced to $(git rev-parse --short HEAD) at $(date -u +%FT%TZ)"
+
       - name: Detect gap and notify
         env:
           SOURCE: ${{ github.event.inputs.source || 'cron' }}
