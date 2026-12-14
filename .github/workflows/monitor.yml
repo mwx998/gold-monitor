@@ -4,7 +4,9 @@ name: gold-monitor
 # GitHub 的 schedule 对公共仓库节流严重（实测每天只跑 1~4 次，且时间随机），
 # 且长驻 job 的 runner 虚拟机会被回收（实测 3h55m 处被杀、日志丢失），
 # 因此采用“短 job 循环 + 无条件自链接力 + 每小时兜底”的高可用方案：
-#   1) 每个 job 只跑 6 轮（约 55 分钟），每 10 分钟采一次价；job 越短越安全；
+#   1) 每个 job 跑 12 轮（约 110 分钟），每 10 分钟采一次价。
+#      轮次不能太短：接力链是唯一可靠机制(cron 对公共仓库基本失效)，接力次数越少断链风险越小；
+#      也不能太长：实测 runner 约 4 小时会被回收，110 分钟留足余量。
 #   2) job 结束（无论成功失败）都用 workflow_dispatch 触发下一个 job，24 小时无缝接力；
 #   3) cron 每小时兜底（注意：GitHub 对公共仓库 cron 节流严重，实测每天仅 1~4 次，
 #      因此真正依赖的是接力链，cron 只在接力意外断掉时碰运气接管）；
@@ -29,7 +31,7 @@ concurrency:
 jobs:
   loop:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       GOLD_TOKEN: ${{ secrets.GOLD_TOKEN }}
       PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
@@ -89,7 +91,7 @@ jobs:
                   except Exception as e:
                       print("gap alert failed:", e)
               return False
-          if age > 20:
+          if age > 25:
               send("⚠ 金价监控曾中断", f"监控已中断约 {int(age)} 分钟，现已自动恢复。")
           # 注意：不再做"数据新鲜就跳过"。旧逻辑会导致断链：
           # 一个 cron run 排队很久后启动，读到别人刚写的新数据就跳过，
@@ -106,8 +108,8 @@ jobs:
           git config user.name "gold-bot"
           git config user.email "bot@users.noreply.github.com"
           git config http.postBuffer 52428800
-          for i in $(seq 1 6); do
-            echo "================ round $i / 6 | $(TZ=Asia/Shanghai date '+%F %T') ================"
+          for i in $(seq 1 12); do
+            echo "================ round $i / 12 | $(TZ=Asia/Shanghai date '+%F %T') ================"
             echo "--- round $i start $(date -u +%FT%TZ) ---" >> round.log
             timeout 150 python -u gold_monitor.py >> round.log 2>&1   # 脚本正常约6s，150s极充裕；6轮最坏 6*150+5*600=65min < 90min 上限
             rc=$?
@@ -129,7 +131,7 @@ jobs:
             else
               echo "本轮不同步（攒到下一轮，降低 Pages 构建频率）"
             fi
-            if [ "$i" -lt 6 ]; then sleep 600; fi
+            if [ "$i" -lt 12 ]; then sleep 600; fi
           done
 
       - name: Chain next run
