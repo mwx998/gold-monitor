@@ -6,7 +6,8 @@ name: gold-monitor
 # 因此采用“短 job 循环 + 无条件自链接力 + 每小时兜底”的高可用方案：
 #   1) 每个 job 只跑 6 轮（约 55 分钟），每 10 分钟采一次价；job 越短越安全；
 #   2) job 结束（无论成功失败）都用 workflow_dispatch 触发下一个 job，24 小时无缝接力；
-#   3) 每小时 cron 兜底，接力断了最多 1 小时内自动重启；
+#   3) cron 每小时兜底（注意：GitHub 对公共仓库 cron 节流严重，实测每天仅 1~4 次，
+#      因此真正依赖的是接力链，cron 只在接力意外断掉时碰运气接管）；
 #   4) 启动时若发现上次数据已断更 >20 分钟，发一条微信告知“已自动恢复”。
 on:
   schedule:
@@ -90,19 +91,15 @@ jobs:
               return False
           if age > 20:
               send("⚠ 金价监控曾中断", f"监控已中断约 {int(age)} 分钟，现已自动恢复。")
-          # 幂等启动：cron/手动触发时，若数据仍新鲜，说明已有另一条 run 正在正常采价，
-          # 本轮直接跳过，避免两条 run 串行堆积把监控间隔越拖越长。
-          # 接力触发(chain)无条件执行，保证接力链不断。
-          is_chain = os.environ.get("SOURCE") in ("chain", "manual")  # 手动触发也强制跑
-          fresh = (0 <= age < 12)
-          should = 1 if (is_chain or not fresh) else 0
-          print("SOURCE=%s FRESH=%s SHOULD_RUN=%d" % (os.environ.get("SOURCE"), fresh, should))
-          with open(os.environ["GITHUB_ENV"], "a") as f:
-              f.write("SHOULD_RUN=%d\n" % should)
+          # 注意：不再做"数据新鲜就跳过"。旧逻辑会导致断链：
+          # 一个 cron run 排队很久后启动，读到别人刚写的新数据就跳过，
+          # 而那个"别人"此时已结束 → 既没人采价也没人接力，监控静默停摆
+          #（2026-12-14 09:24~10:23 整整一小时无数据，10点播报因此没发）。
+          # 现在无条件执行；是否重复由 Chain 步骤的 run 状态检查 + concurrency 串行保证。
+          print("SOURCE=%s age=%.1f -> run" % (os.environ.get("SOURCE"), age))
           PY
 
       - name: Monitor loop
-        if: env.SHOULD_RUN != '0'
         run: |
           set +e   # 关键：脚本 sys.exit(1) 时不要中断循环
           date +%s > /tmp/job_start
@@ -136,19 +133,20 @@ jobs:
           done
 
       - name: Chain next run
-        if: ${{ !cancelled() && env.SHOULD_RUN != '0' }}
+        if: ${{ !cancelled() }}
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
-          # 若已有排队中的 run，就不再接力，避免队列堆积（cancel/重复触发最容易导致）
-          # 统计"排队中"的 run（含 concurrency 阻塞的 pending/waiting），用 jq 避免嵌套引号问题
-          queued=$(curl -s -H "Authorization: token $GH_PAT" \
+          # 只统计"其他仍在运行"的 run（排除自己）：
+          #   有别的 run 在跑 → 链条已有人接上，不必再 dispatch；
+          #   排队中的不算 → 它们自己会跑起来并负责后续接力，此处再 dispatch 反而堆积。
+          running=$(curl -s -H "Authorization: token $GH_PAT" \
             "https://api.github.com/repos/${{ github.repository }}/actions/runs?per_page=30" \
-            | jq '[.workflow_runs[] | select(.name=="gold-monitor" and (.status|IN("queued","pending","waiting","requested")))] | length' 2>/dev/null || echo 0)
-          queued=${queued:-0}
-          echo "queued runs: $queued"
-          if [ "$queued" -gt 0 ]; then
-            echo "已有排队run，跳过接力，避免堆积"
+            | jq --arg self "${{ github.run_id }}" '[.workflow_runs[] | select(.name=="gold-monitor" and .status=="in_progress" and (.id|tostring)!=$self)] | length' 2>/dev/null || echo 0)
+          running=${running:-0}
+          echo "other running runs: $running"
+          if [ "$running" -gt 0 ]; then
+            echo "已有其他run在运行，跳过接力"
             exit 0
           fi
           # 防跑飞：仅当本轮异常短命(<3分钟)时才等待；正常跑满50分钟的job无需额外等待，
