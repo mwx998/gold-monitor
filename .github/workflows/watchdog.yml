@@ -1,0 +1,53 @@
+name: watchdog
+
+# 轻量看门狗：由外部定时器(如 cron-job.org)每 10 分钟调用一次。
+# 它不做采集，只检查数据新鲜度；仅在确认中断时才 dispatch 主监控 workflow。
+# 这样外部定时器不会把 110 分钟长的主任务堆进队列。
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [watchdog]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check freshness and wake up if stale
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          set -e
+          # 直接读 raw 文件，免去 checkout，成本最低
+          state=$(curl -s -H "Cache-Control: no-cache" \
+            "https://raw.githubusercontent.com/${{ github.repository }}/main/gold_state.json?t=$(date +%s)")
+          ts=$(echo "$state" | jq -r '.ts // 0')
+          now=$(date +%s)
+          age=$(( (now - ${ts%.*}) / 60 ))
+          echo "last data age: ${age} min"
+
+          # 已有主任务在跑则不打扰
+          running=$(curl -s -H "Authorization: token $GH_PAT" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runs?per_page=20" \
+            | jq '[.workflow_runs[] | select(.name=="gold-monitor" and .status=="in_progress")] | length')
+          echo "gold-monitor running: ${running}"
+
+          if [ "$running" -gt 0 ]; then
+            echo "主任务正在运行，无需唤醒"
+            exit 0
+          fi
+
+          if [ "$age" -gt 15 ]; then
+            echo "⚠ 数据已 ${age} 分钟未更新，唤醒主任务"
+            curl -s -o /dev/null -w "dispatch HTTP %{http_code}\n" -X POST \
+              -H "Authorization: token $GH_PAT" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/monitor.yml/dispatches" \
+              -d '{"ref":"main","inputs":{"source":"watchdog"}}'
+          else
+            echo "数据正常，无需唤醒"
+          fi
