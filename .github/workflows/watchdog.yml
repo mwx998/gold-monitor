@@ -2,13 +2,15 @@ name: watchdog
 
 # 轻量看门狗：由外部定时器(如 cron-job.org)每 10 分钟调用一次。
 # 它不做采集，只检查数据新鲜度；仅在确认中断时才 dispatch 主监控 workflow。
-# 这样外部定时器不会把 110 分钟长的主任务堆进队列。
 #
-# 健壮性说明（2026-12-27 修复）：
-#   旧版用了 set -e 且直接 jq 解析 curl 结果。raw.githubusercontent.com 偶发返回
-#   非 JSON（限流页/503 页面）时，jq 报 "Invalid numeric literal" 并使整个 job 失败，
-#   每天发一封"看门狗失败"邮件。实际上主监控一直正常，属纯噪音。
-#   现在：不因网络抖动失败；取值失败一律降级为 0/安全默认，记 warning 后继续。
+# 2026-12-27 修复两个 bug：
+#   1) 旧版用 raw.githubusercontent.com 读状态，偶发返回非 JSON（限流页/网络中断），
+#      set -e + jq 直接让 job 失败，每天误发一封"看门狗失败"邮件。
+#      → 改用 Contents API（带令牌，稳定），并做重试与降级，不再因网络抖动失败。
+#   2) 旧版用 /actions/runs?per_page=20 查主任务是否在跑。该接口返回"所有 workflow"的
+#      最新运行，看门狗自身和 Pages 构建把它挤爆，导致主任务明明 in_progress 却查不到，
+#      误判为"没在跑"。
+#      → 改用 /actions/workflows/monitor.yml/runs?status=in_progress 服务端过滤。
 on:
   workflow_dispatch:
   repository_dispatch:
@@ -29,54 +31,49 @@ jobs:
         run: |
           # 不设 set -e：网络抖动不应导致失败邮件
           REPO="${{ github.repository }}"
+          API="https://api.github.com/repos/${REPO}"
+          AUTH="Authorization: token ${GH_PAT}"
 
-          fetch_ts() {
-            # 带重试读取 gold_state.json 的 ts 字段；失败输出空串
-            for i in 1 2 3; do
-              raw=$(curl -sf --max-time 20 -H "Cache-Control: no-cache" \
-                "https://raw.githubusercontent.com/${REPO}/main/gold_state.json?t=$(date +%s)${i}" 2>/dev/null || true)
-              if [ -n "$raw" ] && echo "$raw" | jq -e 'type=="object"' >/dev/null 2>&1; then
-                echo "$raw" | jq -r '.ts // empty' 2>/dev/null
-                return 0
-              fi
-              echo "  raw 读取第 ${i} 次失败，重试..." >&2
-              sleep 2
-            done
-            echo ""
-          }
+          # ── 1. 取数据时间戳（Contents API，带重试）──
+          ts=""
+          for i in 1 2 3; do
+            body=$(curl -sf --max-time 20 -H "$AUTH" -H "Accept: application/vnd.github+json" \
+              "${API}/contents/gold_state.json?ref=main&t=$(date +%s)${i}" 2>/dev/null || true)
+            ts=$(echo "$body" | jq -r '.content // empty' 2>/dev/null \
+              | base64 -d 2>/dev/null | jq -r '.ts // empty' 2>/dev/null || true)
+            if echo "$ts" | grep -Eq '^[0-9]+([.][0-9]+)?$'; then break; fi
+            echo "  读取状态第 ${i} 次失败，重试..."
+            sleep 3
+          done
 
-          ts=$(fetch_ts)
-          # 校验 ts 必须是纯数字；否则视为"无法判断"，本轮不发唤醒（避免误判堆积）
           if ! echo "$ts" | grep -Eq '^[0-9]+([.][0-9]+)?$'; then
             echo "::warning::无法读取数据时间戳(ts='$ts')，本轮跳过判断，等下次定时器"
             exit 0
           fi
-          ts=${ts%.*}
-          now=$(date +%s)
-          age=$(( (now - ts) / 60 ))
+          age=$(( ( $(date +%s) - ${ts%.*} ) / 60 ))
           echo "last data age: ${age} min"
 
-          # 已有主任务在跑则不打扰
-          running=$(curl -sf --max-time 20 -H "Authorization: token $GH_PAT" \
-            "https://api.github.com/repos/${REPO}/actions/runs?per_page=20" 2>/dev/null \
-            | jq '[.workflow_runs[] | select(.name=="gold-monitor" and .status=="in_progress")] | length' 2>/dev/null || true)
+          # ── 2. 查主任务是否在跑（按 workflow 过滤，服务端筛 in_progress）──
+          running=$(curl -sf --max-time 20 -H "$AUTH" -H "Accept: application/vnd.github+json" \
+            "${API}/actions/workflows/monitor.yml/runs?status=in_progress&per_page=5" 2>/dev/null \
+            | jq '.workflow_runs | length' 2>/dev/null || true)
           if ! echo "$running" | grep -Eq '^[0-9]+$'; then
             echo "::warning::无法查询主任务状态，本轮跳过（避免重复唤醒）"
             exit 0
           fi
-          echo "gold-monitor running: ${running}"
+          echo "gold-monitor in_progress: ${running}"
 
           if [ "$running" -gt 0 ]; then
             echo "主任务正在运行，无需唤醒"
             exit 0
           fi
 
+          # ── 3. 无人在跑且数据陈旧 → 唤醒 ──
           if [ "$age" -gt 15 ]; then
-            echo "⚠ 数据已 ${age} 分钟未更新，唤醒主任务"
+            echo "⚠ 数据已 ${age} 分钟未更新且无任务在跑，唤醒主任务"
             code=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' -X POST \
-              -H "Authorization: token $GH_PAT" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${REPO}/actions/workflows/monitor.yml/dispatches" \
+              -H "$AUTH" -H "Accept: application/vnd.github+json" \
+              "${API}/actions/workflows/monitor.yml/dispatches" \
               -d '{"ref":"main","inputs":{"source":"watchdog"}}')
             echo "dispatch HTTP ${code}"
             if [ "$code" != "204" ]; then
