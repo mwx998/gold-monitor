@@ -10,7 +10,7 @@
 #   - 周末(北京时间)休市不播报; 数据时间未变化不写入历史
 #   - 令牌过期/接口异常时降级为仅定盘价监控(不整体停摆), 每日最多告警一次
 #   - 价格值类型防御; 令牌恢复后自动清除页面"已中断"标记
-import time, secrets, json, hashlib, hmac, urllib.request, urllib.parse, urllib.error, os, re
+import time, secrets, json, hashlib, hmac, urllib.request, urllib.parse, urllib.error, os, re, ssl
 
 TOKEN = os.environ.get("GOLD_TOKEN", "")
 SCT_KEY = os.environ.get("SERVERCHAN_KEY", "")
@@ -136,6 +136,27 @@ def call_api(path, token=None, method="GET", body="", retries=2):
             "User-Agent": "Mozilla/5.0 MicroMessenger/7.0.20.1781 MiniProgramEnv/Windows"})
         try:
             return json.loads(urllib.request.urlopen(req, timeout=20).read())
+        except urllib.error.URLError as _ue:
+            # SSL 证书过期：数据源本身仍正常，仅证书到期（服务商续期滞后）。
+            # 这类情况若直接放弃，会导致实时行情整体停摆数小时~数天。
+            # 处理：改用不校验证书的方式重试一次，并明确告警（价格另有 100<价<2000 合理性校验兜底）。
+            _r = str(getattr(_ue, "reason", _ue))
+            if "CERTIFICATE_VERIFY_FAILED" in _r or "certificate has expired" in _r:
+                print("⚠ SSL 证书验证失败（证书可能已过期），改用不校验证书重试：", _r[:80])
+                try:
+                    _ctx = ssl._create_unverified_context()
+                    _resp = urllib.request.urlopen(req, timeout=20, context=_ctx).read()
+                    globals()["_SSL_FALLBACK"] = True
+                    return json.loads(_resp)
+                except Exception as _e2:
+                    last_exc = _e2
+                    if attempt < retries:
+                        time.sleep(3)
+                    continue
+            last_exc = _ue
+            if attempt < retries:
+                time.sleep(3)
+            continue
         except urllib.error.HTTPError as e:
             # 4xx 是客户端/鉴权类永久错误（如令牌过期401），重试无意义且白等，
             # 直接抛出交由上层做"每日一次"告警；5xx 才值得重试。
@@ -261,7 +282,28 @@ def main():
         # 降级：小黄鱼接口不可用时，继续用金投网定盘价监控，不让全部停摆
         raw = None
     except Exception as e:
+        # 非 HTTPError 的异常（SSL 证书过期、DNS 失败、超时等）也必须留痕并告警，
+        # 否则会"静默降级"：页面只剩 9 家定盘价，用户完全不知道实时行情已停。
         print("小黄鱼接口异常，降级为仅金投网数据：", e)
+        try:
+            _st2 = json.load(open(STATE)) if os.path.exists(STATE) else {}
+        except Exception:
+            _st2 = {}
+        _today2 = time.strftime("%Y-%m-%d", now_bj())
+        _msg = str(e)
+        if "CERTIFICATE_VERIFY_FAILED" in _msg or "certificate has expired" in _msg:
+            _reason = "数据源 SSL 证书已过期（服务商未续期），4家实时行情暂停，9家定盘价正常"
+        elif "timed out" in _msg.lower() or "timeout" in _msg.lower():
+            _reason = "数据源连接超时，4家实时行情暂停，9家定盘价正常"
+        else:
+            _reason = "数据源访问异常，4家实时行情暂停，9家定盘价正常"
+        _st2["last_error"] = {"code": 0, "time": time.strftime("%Y-%m-%d %H:%M:%S", now_bj()), "msg": _reason}
+        _st2["ts"] = time.time()
+        json.dump(_st2, open(STATE, "w"), ensure_ascii=False)
+        if _st2.get("error_alert_date") != _today2:
+            if notify("🟡 金价实时行情暂停", _reason + "\n\n（今日仅提醒一次；监控未整体停摆）"):
+                _st2["error_alert_date"] = _today2
+                json.dump(_st2, open(STATE, "w"), ensure_ascii=False)
         raw = None
 
     d = (raw or {}).get("data") or {}
@@ -466,11 +508,15 @@ def main():
         notify(title, body_md)
     # ── 每小时行情播报（PushPlus 专属，工作日 8:00-20:00） ──
     hourly_sent = False
-    # 降级模式(无实时4家行情)下不发整点播报：内容大面积为空，徒增骚扰
-    if PP_TOKEN and mp_ok and not is_weekend and HOURLY_RANGE[0] <= bj.tm_hour <= HOURLY_RANGE[1]:
+    # 降级模式(无实时4家行情)下仍然发整点播报：此时内容是9家定盘牌价，
+    # 对用户仍有参考价值；完全不发会导致"一整天收不到任何消息"的误导。
+    if PP_TOKEN and not is_weekend and HOURLY_RANGE[0] <= bj.tm_hour <= HOURLY_RANGE[1]:
         hh_key = f"{today} {bj.tm_hour:02d}"
         if state.get("hourly_key") != hh_key:
             lines_h = [f"### 金价行情 {bj.tm_hour:02d}:00", ""]
+            if not mp_ok:
+                lines_h.append("⚠️ 实时4家（工/建/交/招）数据源暂不可用，以下为银行定盘牌价")
+                lines_h.append("")
             # 与"约1小时前"的采集对比（整点播报看小时级变化更有意义）；
             # 历史里找不到足够早的记录时退回上一次采样值
             prev_h = prev
