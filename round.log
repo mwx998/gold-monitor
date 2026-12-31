@@ -1,17 +1,4 @@
-�（证书可能已过期），改用不校验证书重试： [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expi
-Traceback (most recent call last):
-  File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 681, in <module>
-    main()
-  File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 324, in main
-    diff_txt = ", ".join(f"{k.replace('_SGE','')} +{v:.2f}" for k, v in (d.get("价差") or {}).items())
-               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 324, in <genexpr>
-    diff_txt = ", ".join(f"{k.replace('_SGE','')} +{v:.2f}" for k, v in (d.get("价差") or {}).items())
-                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-TypeError: unsupported format string passed to NoneType.__format__
---- round 6 done rc=1 2026-12-31T10:33:21Z ---
---- round 7 start 2026-12-31T10:43:23Z ---
-⚠ SSL 证书验证失败（证书可能已过期），改用不校验证书重试： [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expi
+��证书可能已过期），改用不校验证书重试： [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expi
 Traceback (most recent call last):
   File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 681, in <module>
     main()
@@ -49,3 +36,16 @@ Traceback (most recent call last):
                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 TypeError: unsupported format string passed to NoneType.__format__
 --- round 9 done rc=1 2026-12-31T11:03:37Z ---
+--- round 10 start 2026-12-31T11:13:38Z ---
+⚠ SSL 证书验证失败（证书可能已过期），改用不校验证书重试： [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expi
+Traceback (most recent call last):
+  File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 681, in <module>
+    main()
+  File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 324, in main
+    diff_txt = ", ".join(f"{k.replace('_SGE','')} +{v:.2f}" for k, v in (d.get("价差") or {}).items())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 324, in <genexpr>
+    diff_txt = ", ".join(f"{k.replace('_SGE','')} +{v:.2f}" for k, v in (d.get("价差") or {}).items())
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: unsupported format string passed to NoneType.__format__
+--- round 10 done rc=1 2026-12-31T11:13:42Z ---
