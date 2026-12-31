@@ -1,25 +1,4 @@
-�国黄金投资金条': (777.0, '12:41')}
-数据时间 2026-12-31 18:22:27
-工商银行 5g: 784.46 
-建设银行 5g: 782.80 （↓1.50）
-交通银行 10g: 786.30 
-招商银行 10g: 783.82 （↓1.00）
-上金所 1g: 768.30 
-香港金银 1g: 777.18 （↓1.52）
-中行金条: 777.59 （牌价09:56）
-农行传世之宝: 773.46 （牌价09:55）
-浦发投资金条: 781.00 （牌价09:59）
-邮储投资金条: 770.00 （牌价09:55）
-中信投资金条: 783.00 （牌价09:58）
-兴业投资金条: 785.80 （牌价09:58）
-平安和谐金条: 776.50 （牌价09:56）
-民生投资金条: 773.50 （牌价12:40）
-中国黄金投资金条: 777.00 （牌价12:41）
-⚠ SSL 证书验证失败（证书可能已过期），改用不校验证书重试： [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expi
-非事件提醒，跳过推送（仅跌破/收复765时提醒）
---- round 5 done rc=0 2026-12-31T10:23:16Z ---
---- round 6 start 2026-12-31T10:33:17Z ---
-⚠ SSL 证书验证失败（证书可能已过期），改用不校验证书重试： [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expi
+�（证书可能已过期），改用不校验证书重试： [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expi
 Traceback (most recent call last):
   File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 681, in <module>
     main()
@@ -57,3 +36,16 @@ Traceback (most recent call last):
                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 TypeError: unsupported format string passed to NoneType.__format__
 --- round 8 done rc=1 2026-12-31T10:53:31Z ---
+--- round 9 start 2026-12-31T11:03:32Z ---
+⚠ SSL 证书验证失败（证书可能已过期），改用不校验证书重试： [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expi
+Traceback (most recent call last):
+  File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 681, in <module>
+    main()
+  File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 324, in main
+    diff_txt = ", ".join(f"{k.replace('_SGE','')} +{v:.2f}" for k, v in (d.get("价差") or {}).items())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/gold-monitor/gold-monitor/gold_monitor.py", line 324, in <genexpr>
+    diff_txt = ", ".join(f"{k.replace('_SGE','')} +{v:.2f}" for k, v in (d.get("价差") or {}).items())
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: unsupported format string passed to NoneType.__format__
+--- round 9 done rc=1 2026-12-31T11:03:37Z ---
